@@ -1048,9 +1048,9 @@ async function handleCommand(env, chatId, text, msgId) {
         "/model وضعیت مدل اصلی و پشتیبان (/model test برای تست زنده)\n/debug آخرین خروجی یادگیری\n/improve تحلیل خطاها و پیشنهاد بهبود با سه نقش موازی\n/backup بکاپ فوری گیت‌هاب\n/restore بازگردانی از گیت‌هاب");
 
     case "/skills": {
-      const r = await env.DB.prepare("SELECT name, instructions FROM skills ORDER BY name").all();
+      const r = await env.DB.prepare("SELECT name, instructions, enabled FROM skills ORDER BY name").all();
       return send(env, chatId, r.results.length
-        ? r.results.map((s) => `• ${s.name}\n${s.instructions}`).join("\n\n")
+        ? r.results.map((s) => `• ${s.name} ${s.enabled ? "[فعال]" : "[غیرفعال]"}\n${s.instructions}`).join("\n\n")
         : "هنوز اسکیلی ندارم.");
     }
 
