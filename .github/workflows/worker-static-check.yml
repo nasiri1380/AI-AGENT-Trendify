@@ -3,6 +3,7 @@ name: Worker static checks
 on:
   push:
     branches:
+      - main
       - repair/trendify-stability-2026-12-18
   pull_request:
 
