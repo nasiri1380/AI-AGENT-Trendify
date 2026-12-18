@@ -18,3 +18,4 @@ jobs:
         run: |
           node --check ai.js
           node --check AIUPDATE.js
+          node --check 'ai (7).js'
