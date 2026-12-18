@@ -381,17 +381,15 @@ async function agentTurnInner(env, chatId, userText, died, image, file) {
   await setSetting(env, "last_reflection", debug);
   await saveMessage(env, chatId, "assistant", `${finalReply}\n${LEARN_MARK} ${learnRaw.trim() || "{}"}`);
 
-  const modelNames = {
-    "deepseek/deepseek-v4-flash": "DeepSeek V4 Flash",
-    "gemini-3.5-flash": "Gemini 3.5 Flash",
-    "@cf/qwen/qwen3.8-27b": "Qwen 3.8 27B"
-  };
-  const usedModel = trace.primary || trace.fallback;
-  const modelLabel = usedModel ? (modelNames[usedModel] || usedModel) : "";
+  const usedModel = trace.primary || trace.fallback || "";
+  const normalizedModel = String(usedModel).toLowerCase();
+  const modelLabel = normalizedModel.includes("deepseek") ? "deep"
+    : normalizedModel.includes("qwen") ? "posh1"
+    : normalizedModel.includes("gemini") ? "posh2"
+    : "";
   let out = (died ? "ℹ️ دفعه‌ی قبل کار وسط راه قطع شده بود (محدودیت زمان یا منابع ورکر). ادامه می‌دهم.\n\n" : "") +
     (modelLabel ? `🤖 مدل پاسخ‌گو: ${modelLabel}\n` : "") +
     (trace.kayaFailed ? "↩️ (DeepSeek در KayaAI در دسترس نبود؛ از مدل پشتیبان استفاده شد)\n" : "") +
-    (trace.fallback ? `↩️ (مدل پشتیبان بعدی: ${trace.fallback})\n` : "") +
     "\n" + finalReply + proposal;
   if (applied.summary.length && showLearn !== "0") out += `\n\n🧠 ${applied.summary.join(" · ")}`;
   return { text: out, markup };
