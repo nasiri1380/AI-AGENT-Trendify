@@ -660,7 +660,7 @@ function prepareRun(env, t) {
   if (!code.trim()) return { error: "کد پیدا نشد؛ کد کامل را داخل بلوک کد بعد از خط ابزار بگذار." };
   if (code.length > 100000) return { error: "کد بیش از حد بزرگ است (حداکثر ۱۰۰ هزار کاراکتر)." };
   const timeout = Math.min(45, Math.max(5, parseInt(t.timeout, 10) || 20));
-  const deliver = t.deliver === "all" ? "all" : Array.isArray(t.deliver) ? t.deliver.slice(0, 5).map(x => String(x).replace(/[\\/:*?"<>|\r\n]+/g, "_").slice(0, 80)) : [];
+  const deliver = t.deliver === "all" ? "all" : Array.isArray(t.deliver) ? t.deliver.slice(0, 5).map(x => String(x).replace(/[\/:*?"<>|\r\n]+/g, "_").slice(0, 80)) : [];
   return { language, code, timeout, deliver };
 }
 
@@ -1795,8 +1795,8 @@ if(m==="GET"&&p==="services")return dashJSON({items:(await env.DB.prepare("SELEC
 if(m==="GET"&&p==="settings")return dashJSON({persona:(await getSetting(env,"persona"))||"",showModel:(await getSetting(env,"show_model"))!=="0",showLearning:(await getSetting(env,"show_learning"))!=="0"});if(m==="POST"&&p==="persona"){const v=String(b.persona||"").trim().slice(0,2000);if(v)await setSetting(env,"persona",v);else await env.DB.prepare("DELETE FROM settings WHERE key=\'persona\'").run();return dashJSON({ok:true})}if(m==="POST"&&p==="settings"){if(b.showModel!==undefined)await setSetting(env,"show_model",b.showModel?"1":"0");if(b.showLearning!==undefined)await setSetting(env,"show_learning",b.showLearning?"1":"0");return dashJSON({ok:true})}
 if(m==="GET"&&p==="automations")return dashJSON({items:(await env.DB.prepare("SELECT id,name,prompt,schedule,enabled,next_run,last_run,retries,max_retries FROM automations ORDER BY created_at DESC").all()).results});
 if(m==="POST"&&p==="automations"){const name=String(b.name||"").trim().slice(0,80),prompt=String(b.prompt||"").trim().slice(0,3000),schedule=String(b.schedule||"").trim();const next=nextAutomationRun(schedule,Date.now()-60000,env.TIMEZONE||"UTC");if(!name||!prompt||!next)return bad("نام، دستور و زمان‌بندی معتبر لازم است. نمونه: daily 09:30 یا weekly 1 09:30 یا hourly یا every_15m");const id=crypto.randomUUID().replace(/-/g,"").slice(0,12);await env.DB.prepare("INSERT INTO automations(id,chat_id,name,prompt,schedule,enabled,next_run,created_at) VALUES(?,?,?,?,?,1,?,?)").bind(id,String(env.OWNER_ID),name,prompt,schedule,next,Date.now()).run();return dashJSON({ok:true,id,next_run:next})}
-x=p.match(/^automations\\/([a-f0-9]+)\\/toggle$/);if(m==="POST"&&x){await env.DB.prepare("UPDATE automations SET enabled=CASE WHEN enabled=1 THEN 0 ELSE 1 END WHERE id=?").bind(x[1]).run();return dashJSON({ok:true})}
-x=p.match(/^automations\\/([a-f0-9]+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM automations WHERE id=?").bind(x[1]).run();return dashJSON({ok:true})}
+x=p.match(/^automations\/([a-f0-9]+)\/toggle$/);if(m==="POST"&&x){await env.DB.prepare("UPDATE automations SET enabled=CASE WHEN enabled=1 THEN 0 ELSE 1 END WHERE id=?").bind(x[1]).run();return dashJSON({ok:true})}
+x=p.match(/^automations\/([a-f0-9]+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM automations WHERE id=?").bind(x[1]).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="usage"){const since=new Date(Date.now()-13*86400000).toISOString().slice(0,10);const rows=(await env.DB.prepare("SELECT day,model,requests,ok,fail,ms_total,ms_max FROM usage_daily WHERE day>=? ORDER BY day DESC,requests DESC LIMIT 80").bind(since).all()).results;const totals=rows.reduce((a,x)=>({requests:a.requests+x.requests,ok:a.ok+x.ok,fail:a.fail+x.fail,ms_total:a.ms_total+x.ms_total}),{requests:0,ok:0,fail:0,ms_total:0});return dashJSON({items:rows,totals})}
 if(m==="GET"&&p==="audit")return dashJSON({items:(await env.DB.prepare("SELECT ts,service,method,url,status,approved FROM audit ORDER BY id DESC LIMIT 50").all()).results});if(m==="POST"&&p==="backup"){const v=await backupToGitHub(env);if(v===false)return bad("GitHub تنظیم نشده",503);return dashJSON({ok:true})}if(m==="POST"&&p==="restore")return dashJSON({ok:true,result:await restoreFromGitHub(env)});if(m==="POST"&&p==="test"){const t=Date.now(),v=await callAI(env,[{role:"user",content:"فقط OK بنویس."}],{max_tokens:32,temperature:0});return dashJSON({ok:!isAIError(v),text:String(v).slice(0,250),ms:Date.now()-t})}return bad("مسیر پیدا نشد",404)}catch(e){console.error("dashboard api",e);return bad("خطای داخلی",500)}}
 // ==================== دیتابیس: ساخت خودکار جدول‌ها ====================
@@ -1851,8 +1851,8 @@ function nextAutomationRun(schedule, from = Date.now(), timezone = "UTC") {
   const s = String(schedule || "").trim();
   if (s === "every_15m") return Math.ceil((from + 1000) / 900000) * 900000;
   if (s === "hourly") return Math.ceil((from + 1000) / 3600000) * 3600000;
-  const daily = s.match(/^daily (\\d{2}):(\\d{2})$/);
-  const weekly = s.match(/^weekly ([0-6]) (\\d{2}):(\\d{2})$/);
+  const daily = s.match(/^daily (\d{2}):(\d{2})$/);
+  const weekly = s.match(/^weekly ([0-6]) (\d{2}):(\d{2})$/);
   if (!daily && !weekly) return null;
   const hh = +(daily ? daily[1] : weekly[2]), mm = +(daily ? daily[2] : weekly[3]);
   if (hh > 23 || mm > 59) return null;
@@ -1881,12 +1881,13 @@ async function runDueAutomations(env, scheduledTime) {
       continue;
     }
     const claim = await env.DB.prepare(
-      "UPDATE automations SET next_run=?,last_run=?,retries=0 WHERE id=? AND enabled=1 AND next_run=?"
+      "UPDATE automations SET next_run=?,last_run=? WHERE id=? AND enabled=1 AND next_run=?"
     ).bind(next, now, job.id, job.next_run).run();
     if (!(claim.meta?.changes > 0)) continue;
     try {
       const out = await agentTurn(env, String(job.chat_id), "[سیستم] اجرای زمان‌بندی‌شده: " + job.name + "\\n\\n" + job.prompt);
       await send(env, String(job.chat_id), out.text, out.markup);
+      await env.DB.prepare("UPDATE automations SET retries=0 WHERE id=?").bind(job.id).run();
     } catch (e) {
       const current = await env.DB.prepare("SELECT retries,max_retries FROM automations WHERE id=?").bind(job.id).first();
       const retries = Number(current?.retries || 0) + 1;
@@ -2357,7 +2358,7 @@ async function sendDocument(env, chatId, name, content, caption) {
 }
 
 async function toolSendFile(env, chatId, t, sentFiles) {
-  const name = String(t.name || "file.txt").trim().replace(/[\\/:*?"<>|\r\n]+/g, "_").slice(0, 80) || "file.txt";
+  const name = String(t.name || "file.txt").trim().replace(/[\/:*?"<>|\r\n]+/g, "_").slice(0, 80) || "file.txt";
   const code = typeof t.code === "string" ? t.code.replace(/^\r?\n/, "").replace(/\s+$/, "") + "\n" : "";
   if (!code.trim()) return "محتوای فایل پیدا نشد؛ کد کامل باید داخل بلوک ``` بعد از خط ابزار باشد. دوباره بفرست.";
   if (code.length > MAX_SEND_BYTES) return "فایل خیلی بزرگ است.";
@@ -2489,7 +2490,7 @@ async function toolEditFile(env, chatId, t, sentFiles) {
     text = text.replace(find, () => replace);
   }
 
-  const name = String(t.name || `edited-${f.name}`).trim().replace(/[\\/:*?"<>|\r\n]+/g, "_").slice(0, 80) || "edited.txt";
+  const name = String(t.name || `edited-${f.name}`).trim().replace(/[\/:*?"<>|\r\n]+/g, "_").slice(0, 80) || "edited.txt";
   const ok = await sendDocument(env, chatId, name, text, t.caption).catch(() => false);
   if (!ok) return "ارسال فایل ویرایش‌شده در تلگرام ناموفق بود.";
   sentFiles.push(text.trim().slice(0, 5000));
