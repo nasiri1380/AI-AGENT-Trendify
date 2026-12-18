@@ -2037,6 +2037,7 @@ function automationLocalToUtc(y,m,d,h,min,timezone) {
 }
 
 function nextAutomationRun(schedule,from=Date.now(),timezone="UTC") {
+  try { new Intl.DateTimeFormat("en-US",{timeZone:timezone||"UTC"}); } catch { return null; }
   const s=String(schedule||"").trim();
   if(s==="every_15m")return Math.ceil((from+1000)/900000)*900000;
   if(s==="hourly")return Math.ceil((from+1000)/3600000)*3600000;
