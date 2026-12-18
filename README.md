@@ -34,7 +34,7 @@
 ## نحوه‌ی کار
 
 ```
-تلگرام ──webhook──▶ Cloudflare Worker ──▶ Workers AI (Qwen 3.8 27B) ──▶ Gemini fallback
+تلگرام ──webhook──▶ Cloudflare Worker ──▶ KayaAI (DeepSeek V4 Flash) ──▶ Workers AI / Gemini fallback
                          │
                          ├──▶ D1  (حافظه، اسکیل‌ها، تاریخچه، توکن‌های رمزنگاری‌شده، لاگ کارها)
                          ├──▶ ابزارها (جستجوی وب، خواندن صفحه، API سرویس‌ها، دیپلوی Worker)
@@ -51,7 +51,8 @@
 |---|---|
 | اکانت تلگرام | برای ساخت ربات و گفتگو |
 | اکانت Cloudflare | رایگان، [cloudflare.com](https://cloudflare.com) |
-| Cloudflare Workers AI | Binding داخلی `AI` در Worker؛ بدون API Key جداگانه |
+| KayaAI / DeepSeek | مدل اصلی متن از طریق endpoint سازگار با OpenAI و Secret مستقل |
+| Cloudflare Workers AI | Binding داخلی `AI` در Worker؛ مسیر پشتیبان در صورت تنظیم |
 | اکانت GitHub | *اختیاری*، فقط برای بکاپ خودکار |
 | کلید Tavily | *اختیاری*، برای جستجوی وب بهتر ([tavily.com](https://tavily.com)، ۱۰۰۰ جستجوی رایگان در ماه) |
 
@@ -67,11 +68,11 @@
 2. یک اسم و یک یوزرنیم (که به `bot` ختم شود) بده
 3. توکنی که می‌دهد (شبیه `123456789:AAH...`) را کپی کن؛ این **`TELEGRAM_TOKEN`** است
 
-### ۲) فعال‌کردن Workers AI
+### ۲) مدل اصلی و مسیرهای پشتیبان
 
-در Worker از مسیر **Settings ← Bindings ← Add ← Workers AI** یک binding بساز و نام متغیر را دقیقاً **`AI`** بگذار. مدل اصلی `@cf/qwen/qwen3.8-27b` از همین binding اجرا می‌شود و به کلید API جداگانه نیاز ندارد.
+مدل اصلی متن، **DeepSeek V4 Flash از KayaAI** است. کلید آن باید در Secret با نام `KAYA_API_KEY` باشد؛ آدرس و شناسه مدل با `KAYA_API_URL` و `KAYA_MODEL` تنظیم می‌شوند.
 
-برای پشتیبان اضطراری، Gemini AI Studio را فعال نگه دار و کلید آن را در Secret با نام **`AI_API_KEY`** قرار بده.
+Workers AI با Binding به نام `AI` و Gemini با Secret به نام `AI_API_KEY` مسیرهای پشتیبان هستند. اگر هر دو را فعال نگه داری، ربات هنگام خطای سرویس اصلی می‌تواند به مسیرهای پشتیبان برود.
 
 ### ۳) ساخت دیتابیس D1
 
@@ -158,10 +159,11 @@ Worker ← **Settings** ← **Trigger Events** ← **Cron Triggers** ← **Add**
 | نام | نوع | مقدار | توضیح |
 |---|---|---|---|
 | `TELEGRAM_TOKEN` | Secret | توکن BotFather | شناسه‌ی ربات |
-| `AI_API_KEY` | Secret | کلید Gemini AI Studio | پشتیبان اضطراری؛ مدل اصلی Workers AI به این کلید نیاز ندارد |
+| `KAYA_API_KEY` | Secret | کلید KayaAI | برای مدل اصلی DeepSeek V4 Flash |
+| `KAYA_API_URL` | Text | `https://kayaai.ir/api/chat/completions` | endpoint سازگار با OpenAI برای KayaAI |
+| `KAYA_MODEL` | Text | `deepseek/deepseek-v4-flash` | مدل اصلی متن |
+| `AI_API_KEY` | Secret | کلید Gemini AI Studio | مسیر پشتیبان؛ در صورت تنظیم استفاده می‌شود |
 | `WEBHOOK_SECRET` | Secret | یک رشته‌ی تصادفی (فقط `A-Z a-z 0-9 _ -`) | جلوگیری از درخواست‌های جعلی به ورکر. باید با `secret_token` در لینک وب‌هوک **یکی** باشد |
-| `AI_PRIMARY_PROVIDER` | Text | `workers_ai` | انتخاب Workers AI به‌عنوان مدل اصلی |
-| `AI_PRIMARY_MODEL` | Text | `@cf/qwen/qwen3.8-27b` | مدل اصلی متن/تصویر/Agent |
 | `AI_API_URL` | Text | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` | endpoint پشتیبان Gemini |
 | `AI_MODEL` | Text | `gemini-3.5-flash` | مدل پشتیبان Gemini |
 | `OWNER_ID` | Text | آیدی عددی چت تو | فقط این شخص اجازه‌ی استفاده دارد |
@@ -185,7 +187,7 @@ head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40
 |---|---|---|---|
 | `TIMEZONE` | Text | مثلاً `Europe/Berlin` یا `Asia/Tehran` | تاریخ و ساعت درست (میلادی و شمسی) برای ربات. پیش‌فرض: UTC |
 | `TAVILY_API_KEY` | Secret | کلید Tavily | جستجوی وب با سهمیه‌ی بیشتر. بدون آن هم جستجو کار می‌کند ولی محدودتر |
-| `AI_VISION` | Text | `1` | فعال‌کردن تحلیل تصویر؛ Qwen 3.8 27B و Gemini هر دو vision دارند |
+| `AI_VISION` | Text | `1` | فعال‌کردن مسیر تحلیل تصویر؛ درخواست تصویر از مسیر بینایی موجود استفاده می‌کند و DeepSeek متنی را دور می‌زند |
 | `AI_REASONING_EFFORT` | Text | `low` | سطح reasoning مدل Workers AI و پشتیبان |
 | `AI_FALLBACK_URL` | Text | آدرس endpoint یک سرویس دوم | اگر سرویس اصلی خطا داد (مثلاً سهمیه تمام شد)، خودکار سراغ این می‌رود و ۳ دقیقه مستقیم از همین استفاده می‌کند. **هر سه متغیر `AI_FALLBACK_*` باید تنظیم باشند، وگرنه پشتیبان بی‌صدا غیرفعال است**؛ با `/model` وضعیتش را ببین. پاسخ‌های پشتیبان با علامت ↩️ مشخص می‌شوند |
 | `AI_FALLBACK_MODEL` | Text | نام مدل سرویس دوم | |
@@ -197,10 +199,10 @@ head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40
 
 | نقش | مقدار |
 |---|---|
-| مدل اصلی | Workers AI: `@cf/qwen/qwen3.8-27b` |
-| پشتیبان اضطراری | Gemini AI Studio: `gemini-3.5-flash` |
+| مدل اصلی متن | KayaAI: `deepseek/deepseek-v4-flash` |
+| پشتیبان‌ها | Workers AI و Gemini (در صورت تنظیم) |
 
-در صورت خطای Workers AI، ربات تا سه دقیقه از Gemini استفاده می‌کند و سپس دوباره مدل اصلی را آزمایش می‌کند.
+DeepSeek مدل اصلی باقی می‌ماند؛ مسیرهای پشتیبان برای زمان خطا یا محدودیت سرویس حفظ شده‌اند. درخواست‌های تصویری از مسیر بینایی عبور می‌کنند.
 
 ### معادل `wrangler.toml` (اگر با CLI کار می‌کنی)
 
@@ -365,6 +367,15 @@ npx wrangler secret put TAVILY_API_KEY    # اختیاری
 | (ارسال عکس) | اسکرین‌شات یا عکس بفرست (با توضیح در کپشن) تا ربات بخواندش. یادگیری از تصویر فقط با تأیید تو ذخیره می‌شود |
 | `/model` | وضعیت مدل اصلی و پشتیبان؛ اگر یکی از متغیرهای `AI_FALLBACK_*` ناقص باشد اسمش را می‌گوید. `/model test` هر دو مدل را زنده تست می‌کند |
 | `/debug` | آخرین خروجی خام بخش یادگیری (برای عیب‌یابی) |
+| `/dashboard` | بازکردن داشبورد امن Telegram Mini App |
+
+
+
+### داشبورد امن تلگرام
+
+با دستور `/dashboard` در گفتگوی خصوصی ربات، Mini App را باز کن. ورود فقط با امضای `initData` تلگرام و شناسه‌ی `OWNER_ID` تأیید می‌شود؛ بازکردن مستقیم لینک بدون نشست معتبر دسترسی مدیریتی نمی‌دهد.
+
+داشبورد شامل نمای کلی، حافظه‌ها، مهارت‌ها، سرویس‌های متصل، شخصیت ربات، بکاپ/بازیابی، گزارش عملیات و آمار درخواست‌های مدل در ۱۴ روز اخیر است. آمار شامل تعداد درخواست‌های موفق/ناموفق و زمان پاسخ است و کلیدها یا محتوای محرمانه نمایش داده نمی‌شوند. تغییر مدل از داشبورد عمداً غیرفعال است تا مسیر اصلی DeepSeek و پشتیبان‌ها ناخواسته عوض نشوند.
 
 ---
 
