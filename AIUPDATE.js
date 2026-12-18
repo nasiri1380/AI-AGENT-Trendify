@@ -242,7 +242,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file) {
   const [persona, memories, skills, history, showLearn, services, taskRaw, lastFileRaw] = await Promise.all([
     getSetting(env, "persona"),
     env.DB.prepare("SELECT id, content FROM memories ORDER BY id").all(),
-    env.DB.prepare("SELECT name, instructions FROM skills ORDER BY name").all(),
+    env.DB.prepare("SELECT name, instructions FROM skills WHERE enabled=1 ORDER BY name").all(),
     env.DB.prepare("SELECT role, content FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?")
       .bind(chatId, HISTORY_LIMIT).all(),
     getSetting(env, "show_learning"),
@@ -1730,7 +1730,7 @@ async function go(view){
     }else if(view==="skills"){
       r=await api("skills");
       html="<section><input id='skill-name' placeholder='نام مهارت'><textarea id='skill-instructions' placeholder='دستورالعمل'></textarea><button data-action='add-skill'>ذخیره مهارت</button></section><section>"+
-        r.items.map(x=>"<div class='item'><b>"+esc(x.name)+"</b><p>"+esc(x.instructions)+"</p><button data-action='delete-skill' data-id='"+encodeURIComponent(x.name)+"'>حذف</button></div>").join("")+"</section>";
+        r.items.map(x=>"<div class='item'><b>"+esc(x.name)+"</b> · "+(x.enabled?"فعال":"غیرفعال")+"<p>"+esc(x.instructions)+"</p><button data-action='toggle-skill' data-id='"+encodeURIComponent(x.name)+"'>"+(x.enabled?"غیرفعال‌سازی":"فعال‌سازی")+"</button><button data-action='delete-skill' data-id='"+encodeURIComponent(x.name)+"'>حذف</button></div>").join("")+"</section>";
     }else if(view==="services"){
       r=await api("services");
       html="<section><input id='service-name' placeholder='نام سرویس'><input id='service-base' placeholder='https://api.example.com'><input id='service-token' type='password' autocomplete='off' placeholder='توکن سرویس'><button data-action='add-service'>اتصال رمزنگاری‌شده</button><small>توکن فقط رمزنگاری‌شده ذخیره می‌شود و در فهرست نمایش داده نمی‌شود.</small></section><section>"+
@@ -1767,6 +1767,7 @@ async function act(action,button){
     else if(action==="edit-memory"){const item=button.parentElement;await api("memories/"+button.dataset.id,"POST",{content:item.querySelector(".mem-content").value,category:item.querySelector(".mem-category").value});note("حافظه ویرایش شد ✓")}
     else if(action==="delete-memory"){await api("memories/"+button.dataset.id,"DELETE");await go("memory")}
     else if(action==="add-skill"){await api("skills","POST",{name:$("skill-name").value,instructions:$("skill-instructions").value});await go("skills")}
+    else if(action==="toggle-skill"){await api("skills/"+button.dataset.id+"/toggle","POST",{});await go("skills")}
     else if(action==="delete-skill"){await api("skills/"+button.dataset.id,"DELETE");await go("skills")}
     else if(action==="add-service"){await api("services","POST",{name:$("service-name").value,base:$("service-base").value,token:$("service-token").value});await go("services")}
     else if(action==="delete-service"){if(!confirm("اتصال سرویس قطع شود؟"))return;await api("services/"+button.dataset.id,"DELETE");await go("services")}
@@ -1800,7 +1801,7 @@ if(m==="GET"&&p==="state"){const q=await Promise.all(["messages","memories","ski
 if(m==="GET"&&p==="memories"){const q=String(url.searchParams.get("q")||"").trim().slice(0,100).replace(/[%_]/g,"");const like="%"+q+"%";return dashJSON({items:(await env.DB.prepare("SELECT id,content,category FROM memories WHERE (?='' OR content LIKE ? OR category LIKE ?) ORDER BY id DESC LIMIT 200").bind(q,like,like).all()).results})}
 if(m==="POST"&&p==="memories"){const v=String(b.content||"").trim().slice(0,300),c=String(b.category||"general").trim().slice(0,40)||"general";if(!v)return bad("متن خالی است");await env.DB.prepare("INSERT INTO memories(content,created_at,category) VALUES(?,?,?) ON CONFLICT(content) DO UPDATE SET category=excluded.category").bind(v,Date.now(),c).run();return dashJSON({ok:true})}
 let x=p.match(/^memories\/(\d+)$/);if(m==="POST"&&x){const v=String(b.content||"").trim().slice(0,300),c=String(b.category||"general").trim().slice(0,40)||"general";if(!v)return bad("متن خالی است");await env.DB.prepare("UPDATE memories SET content=?,category=? WHERE id=?").bind(v,c,+x[1]).run();return dashJSON({ok:true})}if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM memories WHERE id=?").bind(+x[1]).run();return dashJSON({ok:true})}
-if(m==="GET"&&p==="skills")return dashJSON({items:(await env.DB.prepare("SELECT name,instructions FROM skills ORDER BY name").all()).results});if(m==="POST"&&p==="skills"){const n=String(b.name||"").trim().slice(0,60),v=String(b.instructions||"").trim().slice(0,1200);if(!n||!v)return bad("نام و دستورالعمل لازم است");await env.DB.prepare("INSERT INTO skills(name,instructions,updated_at) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET instructions=excluded.instructions,updated_at=excluded.updated_at").bind(n,v,Date.now()).run();return dashJSON({ok:true})}x=p.match(/^skills\/(.+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM skills WHERE name=?").bind(decodeURIComponent(x[1])).run();return dashJSON({ok:true})}
+if(m==="GET"&&p==="skills")return dashJSON({items:(await env.DB.prepare("SELECT name,instructions,enabled FROM skills ORDER BY name").all()).results});if(m==="POST"&&p==="skills"){const n=String(b.name||"").trim().slice(0,60),v=String(b.instructions||"").trim().slice(0,1200);if(!n||!v)return bad("نام و دستورالعمل لازم است");await env.DB.prepare("INSERT INTO skills(name,instructions,updated_at) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET instructions=excluded.instructions,updated_at=excluded.updated_at").bind(n,v,Date.now()).run();return dashJSON({ok:true})}x=p.match(/^skills\/(.+)\/toggle$/);if(m==="POST"&&x){await env.DB.prepare("UPDATE skills SET enabled=CASE WHEN enabled=1 THEN 0 ELSE 1 END,updated_at=? WHERE name=?").bind(Date.now(),decodeURIComponent(x[1])).run();return dashJSON({ok:true})}x=p.match(/^skills\/(.+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM skills WHERE name=?").bind(decodeURIComponent(x[1])).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="services")return dashJSON({items:(await env.DB.prepare("SELECT name,base_url FROM credentials ORDER BY name").all()).results});if(m==="POST"&&p==="services"){if(!env.VAULT_KEY)return bad("VAULT_KEY تنظیم نشده");const n=String(b.name||"").toLowerCase(),t=String(b.token||"");if(!/^[a-z0-9_-]{2,30}$/.test(n)||t.length<6)return bad("نام یا توکن نامعتبر");let z;try{z=new URL(String(b.base||""))}catch{return bad("آدرس نامعتبر")}if(z.protocol!=="https:"||z.username||z.password)return bad("فقط HTTPS مجاز است");const enc=await encryptSecret(env,t);await env.DB.prepare("INSERT INTO credentials(name,base_url,header,prefix,secret_enc,created_at) VALUES(?,?,\'Authorization\',\'Bearer \',?,?) ON CONFLICT(name) DO UPDATE SET base_url=excluded.base_url,secret_enc=excluded.secret_enc").bind(n,(z.origin+z.pathname).replace(/\/$/,""),enc,Date.now()).run();return dashJSON({ok:true})}x=p.match(/^services\/([^/]+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM credentials WHERE name=?").bind(decodeURIComponent(x[1])).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="settings")return dashJSON({persona:(await getSetting(env,"persona"))||"",showModel:(await getSetting(env,"show_model"))!=="0",showLearning:(await getSetting(env,"show_learning"))!=="0"});if(m==="GET"&&p==="personas"){let profiles={};try{profiles=JSON.parse((await getSetting(env,"persona_profiles"))||"{}")||{}}catch{}return dashJSON({items:Object.entries(profiles).map(([name,persona])=>({name,persona})),active:(await getSetting(env,"persona_active"))||""})}
 if(m==="POST"&&p==="personas"){const name=String(b.name||"").trim().slice(0,50),persona=String(b.persona||"").trim().slice(0,2000);if(!name||!persona)return bad("نام و متن شخصیت لازم است");let profiles={};try{profiles=JSON.parse((await getSetting(env,"persona_profiles"))||"{}")||{}}catch{}profiles[name]=persona;await setSetting(env,"persona_profiles",JSON.stringify(profiles));if(b.activate){await setSetting(env,"persona_active",name);await setSetting(env,"persona",persona)}return dashJSON({ok:true})}
@@ -1836,6 +1837,10 @@ async function ensureSchema(env) {
   const memoryColumns = await env.DB.prepare("PRAGMA table_info(memories)").all();
   if (!(memoryColumns.results || []).some((column) => column.name === "category")) {
     await env.DB.prepare("ALTER TABLE memories ADD COLUMN category TEXT NOT NULL DEFAULT 'general'").run();
+  }
+  const skillColumns = await env.DB.prepare("PRAGMA table_info(skills)").all();
+  if (!(skillColumns.results || []).some((column) => column.name === "enabled")) {
+    await env.DB.prepare("ALTER TABLE skills ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1").run();
   }
   schemaReady = true;
 }
