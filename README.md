@@ -162,10 +162,7 @@ Worker ← **Settings** ← **Trigger Events** ← **Cron Triggers** ← **Add**
 | `KAYA_API_KEY` | Secret | کلید KayaAI | برای مدل اصلی DeepSeek V4 Flash |
 | `KAYA_API_URL` | Text | `https://kayaai.ir/api/chat/completions` | endpoint سازگار با OpenAI برای KayaAI |
 | `KAYA_MODEL` | Text | `deepseek/deepseek-v4-flash` | مدل اصلی متن |
-| `AI_API_KEY` | Secret | کلید Gemini AI Studio | مسیر پشتیبان؛ در صورت تنظیم استفاده می‌شود |
 | `WEBHOOK_SECRET` | Secret | یک رشته‌ی تصادفی (فقط `A-Z a-z 0-9 _ -`) | جلوگیری از درخواست‌های جعلی به ورکر. باید با `secret_token` در لینک وب‌هوک **یکی** باشد |
-| `AI_API_URL` | Text | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` | endpoint پشتیبان Gemini |
-| `AI_MODEL` | Text | `gemini-3.5-flash` | مدل پشتیبان Gemini |
 | `OWNER_ID` | Text | آیدی عددی چت تو | فقط این شخص اجازه‌ی استفاده دارد |
 | `DB` | **Binding** (D1) | `agent-db` | از بخش Bindings، نه Variables |
 
@@ -186,6 +183,9 @@ head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40
 | نام | نوع | مقدار | توضیح |
 |---|---|---|---|
 | `TIMEZONE` | Text | مثلاً `Europe/Berlin` یا `Asia/Tehran` | تاریخ و ساعت درست (میلادی و شمسی) برای ربات. پیش‌فرض: UTC |
+| `AI_API_KEY` | Secret | کلید Gemini AI Studio | مسیر پشتیبان؛ اختیاری |
+| `AI_API_URL` | Text | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` | endpoint پشتیبان Gemini |
+| `AI_MODEL` | Text | `gemini-3.5-flash` | مدل پشتیبان Gemini |
 | `TAVILY_API_KEY` | Secret | کلید Tavily | جستجوی وب با سهمیه‌ی بیشتر. بدون آن هم جستجو کار می‌کند ولی محدودتر |
 | `AI_VISION` | Text | `1` | فعال‌کردن مسیر تحلیل تصویر؛ درخواست تصویر از مسیر بینایی موجود استفاده می‌کند و DeepSeek متنی را دور می‌زند |
 | `AI_REASONING_EFFORT` | Text | `low` | سطح reasoning مدل Workers AI و پشتیبان |
@@ -212,8 +212,10 @@ main = "ai.js"
 compatibility_date = "2025-01-01"
 
 [vars]
-AI_API_URL = "https://tokenharbor.ai/v1/chat/completions"
-AI_MODEL = "deepseek-v4.1-flash:free"
+KAYA_API_URL = "https://kayaai.ir/api/chat/completions"
+KAYA_MODEL = "deepseek/deepseek-v4-flash"
+AI_API_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+AI_MODEL = "gemini-3.5-flash"
 OWNER_ID = "123456789"
 TIMEZONE = "Europe/Berlin"
 SELF_WORKER_NAME = "ai-agent"
