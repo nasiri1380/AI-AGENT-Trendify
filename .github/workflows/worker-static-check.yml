@@ -1,0 +1,21 @@
+name: Worker static checks
+
+on:
+  push:
+    branches:
+      - repair/trendify-stability-2026-12-18
+  pull_request:
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check Worker JavaScript syntax
+        run: |
+          node --check ai.js
+          node --check AIUPDATE.js
+          node --check 'ai (7).js'

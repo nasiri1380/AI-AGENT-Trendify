@@ -87,6 +87,8 @@ export default {
     }
 
     let notifyChat = null;
+    let claimedUpdateId = null;
+    let handlerFailed = false;
     try {
       await ensureSchema(env);
       const payload = await request.json();
@@ -106,11 +108,14 @@ export default {
       if (cq && String(cq.from?.id) !== String(env.OWNER_ID)) return new Response("OK");
       notifyChat = chatId;
 
-      // جلوگیری از پردازش تکراری (تلگرام اگر دیر جواب بگیرد دوباره می‌فرستد)
+      // Deduplicate each Telegram update atomically; a global high-water mark can drop
+      // concurrent/out-of-order updates, and must not advance before processing succeeds.
       if (typeof payload.update_id === "number") {
-        const last = parseInt((await getSetting(env, "last_update_id")) || "0", 10);
-        if (payload.update_id <= last) return new Response("OK");
-        await setSetting(env, "last_update_id", String(payload.update_id));
+        const claim = await env.DB.prepare(
+          "INSERT OR IGNORE INTO processed_updates (update_id, created_at) VALUES (?, ?)"
+        ).bind(payload.update_id, Date.now()).run();
+        if ((claim.meta?.changes || 0) === 0) return new Response("OK");
+        claimedUpdateId = payload.update_id;
       }
 
       if (cq) {
@@ -155,12 +160,18 @@ export default {
       );
       await send(env, chatId, out.text, out.markup);
     } catch (err) {
+      handlerFailed = true;
       console.error(err);
+      // Allow Telegram to retry after a failed handler; successful updates remain claimed.
+      if (claimedUpdateId !== null) {
+        await env.DB.prepare("DELETE FROM processed_updates WHERE update_id = ?")
+          .bind(claimedUpdateId).run().catch(() => {});
+      }
       if (notifyChat) {
         await send(env, notifyChat, `⚠️ خطای داخلی: ${String((err && err.message) || err).slice(0, 300)}\nدوباره امتحان کن یا کار را کوچک‌تر کن.`).catch(() => {});
       }
     }
-    return new Response("OK", { status: 200 });
+    return new Response(handlerFailed ? "Retry" : "OK", { status: handlerFailed ? 500 : 200 });
   },
 
   async scheduled(event, env, ctx) {
@@ -168,6 +179,8 @@ export default {
       (async () => {
         await ensureSchema(env);
         await nightlyMaintenance(env, event.scheduledTime);
+        await env.DB.prepare("DELETE FROM processed_updates WHERE created_at < ?")
+          .bind(Date.now() - 7 * 86400000).run();
       })().catch((e) => console.error(e))
     );
   }
@@ -177,13 +190,14 @@ export default {
 
 // اگر نوبت قبلی وسط کار قطع شده باشد (مثلاً محدودیت CPU/زمان)، نوبت بعدی آن را می‌فهمد
 async function agentTurn(env, chatId, userText, opts = {}) {
-  const prevStart = parseInt((await getSetting(env, "turn_started")) || "0", 10);
+  const turnKey = "turn_started:" + String(chatId);
+  const prevStart = parseInt((await getSetting(env, turnKey)) || "0", 10);
   const died = prevStart > 0 && Date.now() - prevStart > 90000;
-  await setSetting(env, "turn_started", String(Date.now()));
+  await setSetting(env, turnKey, String(Date.now()));
   try {
     return await agentTurnInner(env, chatId, userText, died, opts.image || null, opts.file || null);
   } finally {
-    await setSetting(env, "turn_started", "0").catch(() => {});
+    await setSetting(env, turnKey, "0").catch(() => {});
   }
 }
 
@@ -272,7 +286,11 @@ async function agentTurnInner(env, chatId, userText, died, image, file) {
       statusSent = true;
       await send(env, chatId, "⏳ نتیجه را گرفتم، دارم ادامه می‌دهم...").catch(() => {});
     }
-    raw = await callAI(env, messages, { max_tokens: 3500, trace });
+    const remainingMs = Math.max(5000, DEADLINE_MS - (Date.now() - started));
+    raw = await callAI(env, messages, {
+      max_tokens: 3500, trace,
+      timeout_ms: Math.min(12000, remainingMs)
+    });
     if (isAIError(raw)) return { text: raw + "\n\nبنویس «ادامه بده» تا دوباره تلاش کنم." };
     raw = raw.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
 
@@ -513,12 +531,24 @@ async function toolWebSearch(env, query) {
   if (env.TAVILY_API_KEY) headers.Authorization = `Bearer ${env.TAVILY_API_KEY}`;
   else headers["X-Tavily-Access-Mode"] = "keyless"; // بدون کلید، با محدودیت
 
-  const res = await fetch("https://api.tavily.com/search", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ query, max_results: 5, search_depth: "basic", include_answer: true })
-  });
-  const text = await res.text();
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort("search timeout"), 9000);
+  let res, text;
+  try {
+    res = await fetch("https://api.tavily.com/search", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ query, max_results: 5, search_depth: "basic", include_answer: true }),
+      signal: ctl.signal
+    });
+    text = await res.text();
+  } catch (e) {
+    return e?.name === "AbortError"
+      ? "جستجوی وب بیش از ۹ ثانیه طول کشید و متوقف شد؛ با عبارت کوتاه‌تر دوباره تلاش کن."
+      : "خطای شبکه در جستجوی وب: " + String(e?.message || e).slice(0, 180);
+  } finally {
+    clearTimeout(timer);
+  }
   let j = null;
   try { j = JSON.parse(text); } catch {}
   if (!res.ok || !j) return `خطای جستجو (HTTP ${res.status}): ${text.slice(0, 300)}`;
@@ -959,7 +989,7 @@ async function callAI(env, messages, opts = {}) {
 
   let primary = null;
   if (!skipPrimary) {
-    primary = await callProvider(primaryCfg, messages, opts, 2);
+    primary = await callProvider(primaryCfg, messages, opts, 1);
     if (!isAIError(primary)) return primary;
   }
   if (!hasFb) return primary;
@@ -1003,21 +1033,44 @@ async function callProvider(cfg, messages, opts, attempts) {
         max_tokens: opts.max_tokens ?? 1500
       };
       if (cfg.effort) body.reasoning_effort = cfg.effort;
-      const res = await fetch(cfg.url, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json" },
-        body: JSON.stringify(body)
-      });
-      const text = await res.text();
+      if (!cfg.url || !cfg.key || !cfg.model) {
+        last = "configuration: AI endpoint, key, or model is missing";
+        break;
+      }
+      const ctl = new AbortController();
+      const timeoutMs = Math.max(5000, Math.min(12000, Number(opts.timeout_ms) || 10000));
+      const timer = setTimeout(() => ctl.abort("provider timeout"), timeoutMs);
+      let res, text;
+      try {
+        res = await fetch(cfg.url, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: ctl.signal
+        });
+        text = await res.text();
+      } finally {
+        clearTimeout(timer);
+      }
       let data = null;
       try { data = JSON.parse(text); } catch {}
-      const content = data?.choices?.[0]?.message?.content;
-      if (res.ok && content && content.trim()) return content;
-      last = `HTTP ${res.status}: ${text.slice(0, 400)}${res.ok && !content ? " (پاسخ خالی)" : ""}`;
+      const message = data?.choices?.[0]?.message;
+      const rawContent = message?.content;
+      const content = typeof rawContent === "string"
+        ? rawContent
+        : Array.isArray(rawContent)
+          ? rawContent.map((part) => typeof part === "string" ? part : (part?.text || part?.content || "")).join("\n")
+          : "";
+      if (res.ok && content.trim()) return content;
+      if (res.ok && message?.tool_calls?.length) {
+        last = "provider returned native tool_calls, but no compatible tool-call payload was supplied";
+      } else last = `HTTP ${res.status}: ${text.slice(0, 400)}${res.ok && !content.trim() ? " (پاسخ خالی یا قالب ناشناخته)" : ""}`;
     } catch (e) {
-      last = "network: " + e.message;
+      last = e?.name === "AbortError" || String(e?.message || "").includes("timeout")
+        ? "timeout: model provider exceeded request deadline"
+        : "network: " + (e?.message || String(e));
     }
-    if (attempt < attempts - 1) await new Promise((r) => setTimeout(r, 2500));
+    if (attempt < attempts - 1) await new Promise((r) => setTimeout(r, 700));
   }
   console.error("AI_ERROR", last);
   return `${AI_ERR} ${last}`;
@@ -1050,6 +1103,12 @@ async function saveMessage(env, chatId, role, content) {
   await env.DB.prepare(
     "INSERT INTO messages (chat_id, role, content, created_at) VALUES (?, ?, ?, ?)"
   ).bind(chatId, role, content, Date.now()).run();
+  // Keep the conversation bounded without a full-table delete on every message.
+  if (role === "assistant") {
+    await env.DB.prepare(
+      "DELETE FROM messages WHERE chat_id = ? AND id NOT IN (SELECT id FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?)"
+    ).bind(chatId, chatId, KEEP_MESSAGES).run();
+  }
 }
 
 async function typing(env, chatId) {
@@ -1060,23 +1119,34 @@ async function typing(env, chatId) {
   });
 }
 
-function tg(env, method, body) {
-  return fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/${method}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body)
-  });
+async function tg(env, method, body) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort("Telegram API timeout"), 8000);
+  try {
+    return await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/${method}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: ctl.signal
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function send(env, chatId, text, markup) {
   const t = String(text);
   for (let i = 0; i < t.length; i += 4000) {
     const lastChunk = i + 4000 >= t.length;
-    await tg(env, "sendMessage", {
+    const res = await tg(env, "sendMessage", {
       chat_id: chatId,
       text: t.slice(i, i + 4000),
       ...(markup && lastChunk ? { reply_markup: markup } : {})
     });
+    const payload = await res.json().catch(() => null);
+    if (!res.ok || !payload?.ok) {
+      throw new Error(`Telegram sendMessage failed (HTTP ${res.status}): ${String(payload?.description || "invalid response").slice(0, 180)}`);
+    }
   }
 }
 
@@ -1234,6 +1304,8 @@ async function ensureSchema(env) {
     q("CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT UNIQUE, created_at INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS skills (name TEXT PRIMARY KEY, instructions TEXT, updated_at INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"),
+    q("CREATE TABLE IF NOT EXISTS processed_updates (update_id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL)"),
+    q("CREATE INDEX IF NOT EXISTS idx_processed_updates_created_at ON processed_updates(created_at)"),
     q("CREATE TABLE IF NOT EXISTS credentials (name TEXT PRIMARY KEY, base_url TEXT, header TEXT, prefix TEXT, secret_enc TEXT, created_at INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, chat_id TEXT, kind TEXT, payload TEXT, created_at INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, service TEXT, method TEXT, url TEXT, status INTEGER, approved INTEGER)")
@@ -1302,7 +1374,8 @@ async function buildRequest(env, a) {
   const base = new URL(cred.base_url);
   const basePath = base.pathname.replace(/\/$/, "");
   const u = new URL(base.origin + basePath + path);
-  if (u.origin !== base.origin || !u.pathname.startsWith(basePath)) return { error: "آدرس نهایی با دامنه‌ی سرویس همخوانی ندارد." };
+  const withinBasePath = !basePath || u.pathname === basePath || u.pathname.startsWith(basePath + "/");
+  if (u.origin !== base.origin || !withinBasePath) return { error: "آدرس نهایی با دامنه یا مسیر پایه‌ی سرویس همخوانی ندارد." };
 
   if (a.query && typeof a.query === "object") {
     for (const [k, v] of Object.entries(a.query).slice(0, 20)) {
@@ -1428,7 +1501,9 @@ async function buildDeploy(env, a) {
   const code = typeof a.code === "string" ? a.code.trim() : "";
   if (!/^[a-f0-9]{32}$/.test(account)) return { error: "account_id باید ۳۲ کاراکتر هگز باشد. با GET /accounts پیدایش کن." };
   if (!/^[a-z0-9][a-z0-9-]{2,39}$/.test(name)) return { error: "نام Worker باید ۳ تا ۴۰ حرف کوچک انگلیسی/عدد/خط‌تیره باشد." };
-  if (env.SELF_WORKER_NAME && name === String(env.SELF_WORKER_NAME).toLowerCase()) return { error: "این نام، Worker خودِ ربات است و نباید بازنویسی شود." };
+  const selfWorkerName = String(env.SELF_WORKER_NAME || "").trim().toLowerCase()
+    .replace(/^https?:\/\//, "").split(/[./]/)[0];
+  if (selfWorkerName && name === selfWorkerName) return { error: "این نام، Worker خودِ ربات است و نباید بازنویسی شود." };
   if (!code) return { error: "کد Worker پیدا نشد؛ باید داخل بلوک ```js بعد از خط ابزار باشد." };
   if (code.length > 100000) return { error: "کد خیلی بزرگ است." };
   if (!/export\s+default/.test(code)) return { error: "کد باید یک Worker ماژولی با export default باشد." };
