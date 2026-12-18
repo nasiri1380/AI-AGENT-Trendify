@@ -1128,11 +1128,50 @@ async function weeklyReport(env) {
 
 // ==================== کامندها ====================
 
+async function getCloudflareContext(env) {
+  const service=String(env.BROWSER_SERVICE||"cloudflare").toLowerCase();
+  const cred=await getCredential(env,service);
+  if(!cred)throw new Error("سرویس Cloudflare متصل نیست.");
+  const base=new URL(cred.base_url);
+  if(base.hostname!=="api.cloudflare.com"||base.protocol!=="https:")throw new Error("سرویس Cloudflare معتبر نیست.");
+  const basePath=base.pathname.endsWith("/")?base.pathname.slice(0,-1):base.pathname;
+  const d={cred,base:base.origin+basePath};
+  let account=String(env.CF_ACCOUNT_ID||(await getSetting(env,"cf_account_id"))||"");
+  if(!account){
+    const response=await cfFetch(env,d,"/accounts");
+    try{account=JSON.parse(response.text)?.result?.[0]?.id||"";}catch{}
+    if(account)await setSetting(env,"cf_account_id",account);
+  }
+  if(!/^[a-f0-9]{32}$/i.test(account))throw new Error("شناسه حساب Cloudflare پیدا نشد.");
+  return {service,cred,d,account};
+}
+
+async function requestRollbackApproval(env,chatId) {
+  try{
+    const ctx=await getCloudflareContext(env);
+    const path="/accounts/"+ctx.account+"/workers/scripts/ai-agent/deployments";
+    const response=await cfFetch(env,ctx.d,path);
+    if(response.status<200||response.status>=300)throw new Error("خواندن تاریخچه انتشار ناموفق بود (HTTP "+response.status+").");
+    const data=JSON.parse(response.text),deployments=Array.isArray(data.result?.deployments)?data.result.deployments:[];
+    deployments.sort((a,b)=>Date.parse(b.created_on)-Date.parse(a.created_on));
+    if(deployments.length<2)return send(env,chatId,"نسخه قبلی برای بازگردانی پیدا نشد.");
+    const current=deployments[0],previous=deployments[1],version=previous.versions?.[0]?.version_id;
+    if(!version)return send(env,chatId,"نسخه قابل بازگردانی در انتشار قبلی پیدا نشد.");
+    const id=await createPending(env,chatId,"rollback",{account:ctx.account,script:"ai-agent",versionId:version,previousDeployment:previous.id,currentDeployment:current.id});
+    const text="⚠️ تأیید بازگردانی نسخه\nWorker: ai-agent\nنسخه فعلی: "+new Date(current.created_on).toLocaleString("fa-IR")+"\nنسخه قبلی: "+new Date(previous.created_on).toLocaleString("fa-IR")+"\n\nترافیک Worker به نسخه قبلی منتقل شود؟";
+    await saveMessage(env,chatId,"assistant","(منتظر تأیید مالک برای بازگردانی Worker)\n"+LEARN_MARK+" {}");
+    return send(env,chatId,text,buttons(id,"⏪ بازگردانی","❌ لغو"));
+  }catch(e){return send(env,chatId,"آماده‌سازی بازگردانی ناموفق بود: "+String(e?.message||e).slice(0,400));}
+}
+
 async function handleCommand(env, chatId, text, msgId) {
   const [cmd, ...rest] = text.split(/\s+/);
   const arg = rest.join(" ").trim();
 
   switch (cmd.split("@")[0]) {
+    case "/rollback":
+      return requestRollbackApproval(env,chatId);
+
     case "/dashboard": {
       const url = "https://ai-agent.7apdry7og7gb5wbuwav3ts.workers.dev/app";
       await tg(env, "setChatMenuButton", { chat_id: chatId, menu_button: { type: "web_app", text: "داشبورد", web_app: { url } } }).catch(() => {});
@@ -1146,7 +1185,7 @@ async function handleCommand(env, chatId, text, msgId) {
         "/learn متن ← یک دستور/اسکیل مستقیم یاد بده\n/delskill نام ← حذف اسکیل\n/forget شماره ← حذف یک حافظه\n" +
         "/reset پاک کردن تاریخچه گفتگو\n/report گزارش یادگیری هفته\n/quiet و /verbose نمایش یا پنهان کردن پیام «🧠 یاد گرفتم»\n" +
         "/connect نام آدرس توکن ← اتصال یک سرویس\n/services سرویس‌های متصل\n/disconnect نام ← قطع و حذف توکن\n/audit تاریخچه کارهایی که روی سرویس‌ها کردم\n/dashboard داشبورد مدیریتی امن\n" +
-        "/model وضعیت مدل اصلی و پشتیبان (/model test برای تست زنده)\n/debug آخرین خروجی یادگیری\n/improve تحلیل خطاها و پیشنهاد بهبود با سه نقش موازی\n/backup بکاپ فوری گیت‌هاب\n/restore بازگردانی از گیت‌هاب");
+        "/model وضعیت مدل اصلی و پشتیبان (/model test برای تست زنده)\n/debug آخرین خروجی یادگیری\n/improve تحلیل خطاها و پیشنهاد بهبود با سه نقش موازی\n/rollback بازگردانی Worker به نسخه قبلی با تأیید\n/backup بکاپ فوری گیت‌هاب\n/restore بازگردانی از گیت‌هاب");
 
     case "/skills": {
       const r = await env.DB.prepare("SELECT name, instructions, enabled FROM skills ORDER BY name").all();
@@ -2324,7 +2363,21 @@ async function handleCallback(env, cq) {
   await env.DB.prepare("DELETE FROM pending WHERE id = ?").bind(id).run(); // جلوگیری از اجرای دوباره
 
   const payload = JSON.parse(row.payload);
-  if (act !== "ap" && row.kind !== "improvement") return send(env, chatId, "لغو شد ❌");
+  if (act !== "ap" && row.kind !== "improvement" && row.kind !== "rollback") return send(env, chatId, "لغو شد ❌");
+
+  if (row.kind === "rollback") {
+    if(act!=="ap")return send(env,chatId,"بازگردانی لغو شد.");
+    try{
+      const ctx=await getCloudflareContext(env);
+      if(ctx.account!==payload.account||payload.script!=="ai-agent"||!/^[a-f0-9-]{36}$/i.test(payload.versionId))throw new Error("درخواست بازگردانی معتبر نیست.");
+      const path="/accounts/"+ctx.account+"/workers/scripts/ai-agent/deployments";
+      const response=await cfFetch(env,ctx.d,path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({strategy:"percentage",versions:[{version_id:payload.versionId,percentage:100}],annotations:{"workers/message":"Owner-approved rollback to previous version"}})});
+      let data={};try{data=JSON.parse(response.text)}catch{}
+      await audit(env,"cloudflare","POST","cloudflare:worker/ai-agent/rollback",response.status,true).catch(()=>{});
+      if(response.status<200||response.status>=300||data.success===false)throw new Error(String(data.errors?.[0]?.message||response.text||("HTTP "+response.status)).slice(0,350));
+      return send(env,chatId,"بازگردانی با موفقیت ثبت شد ✅\nWorker ai-agent اکنون به نسخه قبلی هدایت می‌شود.");
+    }catch(e){return send(env,chatId,"بازگردانی ناموفق بود: "+String(e?.message||e).slice(0,450));}
+  }
 
   if (row.kind === "improvement") {
     const proposal=await env.DB.prepare("SELECT * FROM improvement_proposals WHERE id=?").bind(payload.proposalId).first();
