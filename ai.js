@@ -1045,7 +1045,7 @@ async function handleCommand(env, chatId, text, msgId) {
         "/learn متن ← یک دستور/اسکیل مستقیم یاد بده\n/delskill نام ← حذف اسکیل\n/forget شماره ← حذف یک حافظه\n" +
         "/reset پاک کردن تاریخچه گفتگو\n/report گزارش یادگیری هفته\n/quiet و /verbose نمایش یا پنهان کردن پیام «🧠 یاد گرفتم»\n" +
         "/connect نام آدرس توکن ← اتصال یک سرویس\n/services سرویس‌های متصل\n/disconnect نام ← قطع و حذف توکن\n/audit تاریخچه کارهایی که روی سرویس‌ها کردم\n/dashboard داشبورد مدیریتی امن\n" +
-        "/model وضعیت مدل اصلی و پشتیبان (/model test برای تست زنده)\n/debug آخرین خروجی یادگیری\n/backup بکاپ فوری گیت‌هاب\n/restore بازگردانی از گیت‌هاب");
+        "/model وضعیت مدل اصلی و پشتیبان (/model test برای تست زنده)\n/debug آخرین خروجی یادگیری\n/improve تحلیل خطاها و پیشنهاد بهبود با سه نقش موازی\n/backup بکاپ فوری گیت‌هاب\n/restore بازگردانی از گیت‌هاب");
 
     case "/skills": {
       const r = await env.DB.prepare("SELECT name, instructions FROM skills ORDER BY name").all();
