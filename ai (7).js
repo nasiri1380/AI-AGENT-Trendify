@@ -1068,13 +1068,6 @@ async function callProvider(cfg, messages, opts, attempts) {
   console.error("AI_ERROR", last);
   return `${AI_ERR} ${last}`;
 }
-ge || String(e));
-    }
-    if (attempt < attempts - 1) await new Promise((r) => setTimeout(r, 700));
-  }
-  console.error("AI_ERROR", last);
-  return `${AI_ERR} ${last}`;
-}
 
 function parseJSON(raw) {
   try {
