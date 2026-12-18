@@ -36,6 +36,7 @@ const SELF_KNOWLEDGE = `
 - به سرویس‌هایی که کاربر با توکن خودش متصل کرده (مثل گیت‌هاب) از طریق ابزار http_request وصل می‌شوی. خواندن مستقیم انجام می‌شود، اما هر نوشتن یا حذف را فقط بعد از تأیید کاربر (دکمه) اجرا می‌کنی. توکن‌ها را هرگز نمی‌بینی.
 - هر شب حافظه مرتب و در گیت‌هاب بکاپ می‌شود و هر هفته گزارشی از یادگیری‌هایت برای کاربر فرستاده می‌شود.
 - کاربر با /memories، /skills و /persona می‌تواند ببیند چه یاد گرفته‌ای.
+- پیشنهاد تغییر کد فقط با propose_patch، تأیید مالک و ساخت Pull Request انجام می‌شود؛ ادغام یا انتشار خودکار نیست. /rollback نیز برای بازگردانی نسخه Worker تأیید جداگانه می‌خواهد.
 محدودیت‌های واقعی: وزن‌های مدل را تغییر نمی‌دهی؛ اجرای کد فقط وقتی سرور Executor جداگانه تنظیم شده باشد و پس از تأیید صریح کاربر ممکن است. یادگیری تو از طریق حافظه و اسکیل‌های متنی است. شخصیت تو را فقط خود کاربر با دستور /persona عوض می‌کند. اگر درباره توانایی‌هایت پرسیدند، همین را صادقانه بگو.
 `;
 
@@ -1094,6 +1095,7 @@ ${skills.results.map((s) => `${s.name}: ${s.instructions}`).join("\n")}`;
   ).bind(KEEP_MESSAGES).run();
 
   await env.DB.prepare("DELETE FROM pending WHERE created_at < ?").bind(Date.now() - 86400000).run();
+  await env.DB.prepare("UPDATE improvement_proposals SET status='expired',updated_at=? WHERE status='awaiting_approval' AND created_at<?").bind(Date.now(),Date.now()-PENDING_TTL).run().catch(()=>{});
 
   await backupToGitHub(env).catch((e) => console.error("backup failed", e));
 
@@ -1252,7 +1254,7 @@ async function handleCommand(env, chatId, text, msgId) {
     case "/improve": {
       const since = new Date(Date.now() - 14 * 86400000).toISOString().slice(0, 10);
       const [usage, errors] = await Promise.all([
-        env.DB.prepare("SELECT model,SUM(requests) requests,SUM(ok) ok,SUM(fail) fail,SUM(ms_total) ms_total,MAX(ms_max) ms_max FROM usage_daily WHERE day>=? GROUP BY model ORDER BY requests DESC").bind(since).all(),
+        env.DB.prepare("SELECT model,SUM(requests) requests,SUM(ok) ok,SUM(fail) fail,SUM(ms_total) ms_total,MAX(ms_max) ms_max,SUM(prompt_tokens) prompt_tokens,SUM(completion_tokens) completion_tokens,SUM(total_tokens) total_tokens FROM usage_daily WHERE day>=? GROUP BY model ORDER BY requests DESC").bind(since).all(),
         env.DB.prepare("SELECT content,created_at FROM messages WHERE role='assistant' AND (content LIKE '%AI_ERROR%' OR content LIKE '%خطای داخلی%' OR content LIKE '%ناموفق%') ORDER BY id DESC LIMIT 20").all()
       ]);
       const context = JSON.stringify({
