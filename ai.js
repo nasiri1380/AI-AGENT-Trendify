@@ -1724,9 +1724,9 @@ async function go(view){
         "<p><small>مسیر اصلی DeepSeek و پشتیبان‌های فعلی حفظ شده‌اند؛ تغییر مدل از این پنل انجام نمی‌شود.</small></p><hr><b>وضعیت قابلیت‌ها</b><p>"+Object.entries(r.features||{}).map(([k,v])=>esc(k)+": "+(v?"فعال":"تنظیم نشده")).join("<br>")+"</p>"+
         "<button data-action='backup'>بکاپ فوری</button><button data-action='test'>تست مدل</button></section>";
     }else if(view==="memory"){
-      r=await api("memories");
-      html="<section><textarea id='new-memory' placeholder='حافظه جدید'></textarea><button data-action='add-memory'>افزودن حافظه</button></section><section>"+
-        r.items.map(x=>"<div class='item'>"+esc(x.content)+" <button data-action='delete-memory' data-id='"+x.id+"'>حذف</button></div>").join("")+"</section>";
+      r=await api("memories?q="+encodeURIComponent($("memory-search")?.value||""));
+      html="<section><input id='memory-search' placeholder='جستجو در حافظه'><button data-action='search-memory'>جستجو</button><textarea id='new-memory' placeholder='حافظه جدید'></textarea><input id='new-memory-category' placeholder='دسته‌بندی (پروژه، ترجیح، کار)'><button data-action='add-memory'>افزودن حافظه</button></section><section>"+
+        r.items.map(x=>"<div class='item'><textarea class='mem-content'>"+esc(x.content)+"</textarea><input class='mem-category' value='"+esc(x.category||"general")+"' placeholder='دسته‌بندی'><button data-action='edit-memory' data-id='"+x.id+"'>ذخیره ویرایش</button><button data-action='delete-memory' data-id='"+x.id+"'>حذف</button></div>").join("")+"</section>";
     }else if(view==="skills"){
       r=await api("skills");
       html="<section><input id='skill-name' placeholder='نام مهارت'><textarea id='skill-instructions' placeholder='دستورالعمل'></textarea><button data-action='add-skill'>ذخیره مهارت</button></section><section>"+
@@ -1759,7 +1759,9 @@ async function go(view){
 async function act(action,button){
   try{
     if(button)button.disabled=true;
-    if(action==="add-memory"){await api("memories","POST",{content:$("new-memory").value});await go("memory")}
+    if(action==="add-memory"){await api("memories","POST",{content:$("new-memory").value,category:$("new-memory-category").value});await go("memory")}
+    else if(action==="search-memory"){await go("memory")}
+    else if(action==="edit-memory"){const item=button.parentElement;await api("memories/"+button.dataset.id,"POST",{content:item.querySelector(".mem-content").value,category:item.querySelector(".mem-category").value});note("حافظه ویرایش شد ✓")}
     else if(action==="delete-memory"){await api("memories/"+button.dataset.id,"DELETE");await go("memory")}
     else if(action==="add-skill"){await api("skills","POST",{name:$("skill-name").value,instructions:$("skill-instructions").value});await go("skills")}
     else if(action==="delete-skill"){await api("skills/"+button.dataset.id,"DELETE");await go("skills")}
@@ -1789,7 +1791,9 @@ $("view").addEventListener("click",event=>{const button=event.target.closest("bu
 }
 async function dashboardApi(req,env,url){try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await req.text()}catch{return dashJSON({error:"بدنه نامعتبر"},400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
 if(m==="GET"&&p==="state"){const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:env.KAYA_MODEL||env.AI_MODEL||"DeepSeek",provider:env.KAYA_API_KEY?"KayaAI / DeepSeek":"تنظیم‌نشده",fallbacks:[env.AI&&typeof env.AI.run==="function"?(env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT):null,env.AI_API_KEY&&env.AI_MODEL?env.AI_MODEL:null].filter(Boolean).join(" ← ")||"پیکربندی نشده",features:{"DeepSeek":!!env.KAYA_API_KEY,"Workers AI پشتیبان":!!env.AI,"Gemini پشتیبان":!!env.AI_API_KEY,"بینایی":!!env.AI_VISION,"جستجوی وب":true,"بکاپ GitHub":!!(env.GITHUB_TOKEN&&env.GITHUB_REPO),"رمزنگاری سرویس‌ها":!!env.VAULT_KEY,"مرورگر Cloudflare":!!(await getCredential(env,env.BROWSER_SERVICE||"cloudflare")),"Executor جداگانه":!!(executorBase(env)&&String(env.EXEC_TOKEN||"").length>=16),"نقش‌های کمکی DeepSeek":true,"اتوماسیون زمان‌بندی‌شده":true,"اتوماسیون شبانه و گزارش هفتگی":true}})}
-if(m==="GET"&&p==="memories")return dashJSON({items:(await env.DB.prepare("SELECT id,content FROM memories ORDER BY id DESC LIMIT 200").all()).results});if(m==="POST"&&p==="memories"){const v=String(b.content||"").trim().slice(0,300);if(!v)return bad("متن خالی است");await env.DB.prepare("INSERT OR IGNORE INTO memories(content,created_at) VALUES(?,?)").bind(v,Date.now()).run();return dashJSON({ok:true})}let x=p.match(/^memories\/(\d+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM memories WHERE id=?").bind(+x[1]).run();return dashJSON({ok:true})}
+if(m==="GET"&&p==="memories"){const q=String(url.searchParams.get("q")||"").trim().slice(0,100).replace(/[%_]/g,"");const like="%"+q+"%";return dashJSON({items:(await env.DB.prepare("SELECT id,content,category FROM memories WHERE (?='' OR content LIKE ? OR category LIKE ?) ORDER BY id DESC LIMIT 200").bind(q,like,like).all()).results})}
+if(m==="POST"&&p==="memories"){const v=String(b.content||"").trim().slice(0,300),c=String(b.category||"general").trim().slice(0,40)||"general";if(!v)return bad("متن خالی است");await env.DB.prepare("INSERT INTO memories(content,created_at,category) VALUES(?,?,?) ON CONFLICT(content) DO UPDATE SET category=excluded.category").bind(v,Date.now(),c).run();return dashJSON({ok:true})}
+let x=p.match(/^memories\/(\d+)$/);if(m==="POST"&&x){const v=String(b.content||"").trim().slice(0,300),c=String(b.category||"general").trim().slice(0,40)||"general";if(!v)return bad("متن خالی است");await env.DB.prepare("UPDATE memories SET content=?,category=? WHERE id=?").bind(v,c,+x[1]).run();return dashJSON({ok:true})}if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM memories WHERE id=?").bind(+x[1]).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="skills")return dashJSON({items:(await env.DB.prepare("SELECT name,instructions FROM skills ORDER BY name").all()).results});if(m==="POST"&&p==="skills"){const n=String(b.name||"").trim().slice(0,60),v=String(b.instructions||"").trim().slice(0,1200);if(!n||!v)return bad("نام و دستورالعمل لازم است");await env.DB.prepare("INSERT INTO skills(name,instructions,updated_at) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET instructions=excluded.instructions,updated_at=excluded.updated_at").bind(n,v,Date.now()).run();return dashJSON({ok:true})}x=p.match(/^skills\/(.+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM skills WHERE name=?").bind(decodeURIComponent(x[1])).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="services")return dashJSON({items:(await env.DB.prepare("SELECT name,base_url FROM credentials ORDER BY name").all()).results});if(m==="POST"&&p==="services"){if(!env.VAULT_KEY)return bad("VAULT_KEY تنظیم نشده");const n=String(b.name||"").toLowerCase(),t=String(b.token||"");if(!/^[a-z0-9_-]{2,30}$/.test(n)||t.length<6)return bad("نام یا توکن نامعتبر");let z;try{z=new URL(String(b.base||""))}catch{return bad("آدرس نامعتبر")}if(z.protocol!=="https:"||z.username||z.password)return bad("فقط HTTPS مجاز است");const enc=await encryptSecret(env,t);await env.DB.prepare("INSERT INTO credentials(name,base_url,header,prefix,secret_enc,created_at) VALUES(?,?,\'Authorization\',\'Bearer \',?,?) ON CONFLICT(name) DO UPDATE SET base_url=excluded.base_url,secret_enc=excluded.secret_enc").bind(n,(z.origin+z.pathname).replace(/\/$/,""),enc,Date.now()).run();return dashJSON({ok:true})}x=p.match(/^services\/([^/]+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM credentials WHERE name=?").bind(decodeURIComponent(x[1])).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="settings")return dashJSON({persona:(await getSetting(env,"persona"))||"",showModel:(await getSetting(env,"show_model"))!=="0",showLearning:(await getSetting(env,"show_learning"))!=="0"});if(m==="POST"&&p==="persona"){const v=String(b.persona||"").trim().slice(0,2000);if(v)await setSetting(env,"persona",v);else await env.DB.prepare("DELETE FROM settings WHERE key=\'persona\'").run();return dashJSON({ok:true})}if(m==="POST"&&p==="settings"){if(b.showModel!==undefined)await setSetting(env,"show_model",b.showModel?"1":"0");if(b.showLearning!==undefined)await setSetting(env,"show_learning",b.showLearning?"1":"0");return dashJSON({ok:true})}
@@ -1818,90 +1822,12 @@ async function ensureSchema(env) {
     q("CREATE TABLE IF NOT EXISTS usage_daily (day TEXT, model TEXT, requests INTEGER NOT NULL DEFAULT 0, ok INTEGER NOT NULL DEFAULT 0, fail INTEGER NOT NULL DEFAULT 0, ms_total INTEGER NOT NULL DEFAULT 0, ms_max INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, model))"),
     q("CREATE TABLE IF NOT EXISTS automations (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, name TEXT NOT NULL, prompt TEXT NOT NULL, schedule TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, next_run INTEGER NOT NULL, last_run INTEGER, retries INTEGER NOT NULL DEFAULT 0, max_retries INTEGER NOT NULL DEFAULT 3, created_at INTEGER NOT NULL)")
   ]);
+  // Backward-compatible migration for databases created before memory categories.
+  await env.DB.prepare("ALTER TABLE memories ADD COLUMN category TEXT NOT NULL DEFAULT 'general'").run().catch(() => {});
   schemaReady = true;
 }
 
-
-// ==================== زمان‌بندی اتوماسیون‌های کاربر ====================
-
-function automationLocalParts(date, timezone) {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone || "UTC", year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short"
-  }).formatToParts(date);
-  const v = Object.fromEntries(parts.map((x) => [x.type, x.value]));
-  const weekdays = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-  return { year:+v.year, month:+v.month, day:+v.day, hour:+v.hour, minute:+v.minute, weekday:weekdays[v.weekday] };
-}
-
-function automationLocalToUtc(y, m, d, h, min, timezone) {
-  const target = Date.UTC(y, m - 1, d, h, min, 0);
-  let guess = target;
-  for (let i = 0; i < 4; i++) {
-    const p = automationLocalParts(new Date(guess), timezone);
-    const represented = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, 0);
-    const delta = target - represented;
-    if (!delta) break;
-    guess += delta;
-  }
-  return guess;
-}
-
-function nextAutomationRun(schedule, from = Date.now(), timezone = "UTC") {
-  const s = String(schedule || "").trim();
-  if (s === "every_15m") return Math.ceil((from + 1000) / 900000) * 900000;
-  if (s === "hourly") return Math.ceil((from + 1000) / 3600000) * 3600000;
-  const daily = s.match(/^daily (\d{2}):(\d{2})$/);
-  const weekly = s.match(/^weekly ([0-6]) (\d{2}):(\d{2})$/);
-  if (!daily && !weekly) return null;
-  const hh = +(daily ? daily[1] : weekly[2]), mm = +(daily ? daily[2] : weekly[3]);
-  if (hh > 23 || mm > 59) return null;
-  const p = automationLocalParts(new Date(from), timezone);
-  let add = 0;
-  if (daily) {
-    if (hh < p.hour || (hh === p.hour && mm <= p.minute)) add = 1;
-  } else {
-    const wanted = +weekly[1];
-    add = (wanted - p.weekday + 7) % 7;
-    if (add === 0 && (hh < p.hour || (hh === p.hour && mm <= p.minute))) add = 7;
-  }
-  const day = new Date(Date.UTC(p.year, p.month - 1, p.day + add));
-  return automationLocalToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), hh, mm, timezone);
-}
-
-async function runDueAutomations(env, scheduledTime) {
-  const now = Number(scheduledTime) || Date.now();
-  const due = await env.DB.prepare(
-    "SELECT * FROM automations WHERE enabled=1 AND next_run<=? ORDER BY next_run LIMIT 5"
-  ).bind(now).all();
-  for (const job of due.results || []) {
-    const next = nextAutomationRun(job.schedule, now + 1000, env.TIMEZONE || "UTC");
-    if (!next) {
-      await env.DB.prepare("UPDATE automations SET enabled=0 WHERE id=?").bind(job.id).run();
-      continue;
-    }
-    const claim = await env.DB.prepare(
-      "UPDATE automations SET next_run=?,last_run=? WHERE id=? AND enabled=1 AND next_run=?"
-    ).bind(next, now, job.id, job.next_run).run();
-    if (!(claim.meta?.changes > 0)) continue;
-    try {
-      const out = await agentTurn(env, String(job.chat_id), "[سیستم] اجرای زمان‌بندی‌شده: " + job.name + "\\n\\n" + job.prompt);
-      await send(env, String(job.chat_id), out.text, out.markup);
-      await env.DB.prepare("UPDATE automations SET retries=0 WHERE id=?").bind(job.id).run();
-    } catch (e) {
-      const current = await env.DB.prepare("SELECT retries,max_retries FROM automations WHERE id=?").bind(job.id).first();
-      const retries = Number(current?.retries || 0) + 1;
-      if (retries <= Number(current?.max_retries || 3)) {
-        await env.DB.prepare("UPDATE automations SET retries=?,next_run=? WHERE id=?")
-          .bind(retries, now + 5 * 60000, job.id).run();
-      } else {
-        await env.DB.prepare("UPDATE automations SET retries=?,enabled=0 WHERE id=?").bind(retries, job.id).run();
-      }
-      console.error("automation failed", job.id, String(e?.message || e).slice(0, 200));
-    }
-  }
-}
-
+// ==================== گاوصندوق توکن‌ها (AES-GCM)
 // ==================== گاوصندوق توکن‌ها (AES-GCM) ====================
 
 const toB64 = (bytes) => { let b = ""; for (const x of bytes) b += String.fromCharCode(x); return btoa(b); };
