@@ -78,6 +78,9 @@ ${TOOL_MARK} {"tool":"edit_file","name":"out.html"}
 
 export default {
   async fetch(request, env, ctx) {
+    const u = new URL(request.url);
+    if (u.pathname === "/app" || u.pathname === "/app/") return dashboardPage();
+    if (u.pathname.startsWith("/api/dashboard/")) return dashboardApi(request, env, u);
     if (request.method !== "POST") {
       return new Response("Agent is running.", { status: 200 });
     }
@@ -798,6 +801,12 @@ async function handleCommand(env, chatId, text, msgId) {
   const arg = rest.join(" ").trim();
 
   switch (cmd.split("@")[0]) {
+    case "/dashboard": {
+      const url = "https://ai-agent.7apdry7og7gb5wbuwav3ts.workers.dev/app";
+      await tg(env, "setChatMenuButton", { chat_id: chatId, menu_button: { type: "web_app", text: "داشبورد", web_app: { url } } }).catch(() => {});
+      return send(env, chatId, "داشبورد مدیریت آماده است.", { inline_keyboard: [[{ text: "باز کردن داشبورد", web_app: { url } }]] });
+    }
+
     case "/start":
       return send(env, chatId,
         "سلام! من یک ایجنت همه‌کاره‌ام: یاد می‌گیرم، در وب جستجو می‌کنم و خودم را آپدیت می‌کنم.\n\n" +
@@ -990,7 +999,36 @@ const FALLBACK_VARS = ["AI_FALLBACK_URL", "AI_FALLBACK_KEY", "AI_FALLBACK_MODEL"
 let primarySkipUntil = 0;
 let kayaDeepSeekSkipUntil = 0;
 
+async function recordDashboardUsage(env, trace, ok, elapsedMs) {
+  try {
+    if (!env.DB) return;
+    const day = new Date().toISOString().slice(0, 10);
+    const model = String(trace.primary || trace.fallback || trace.route || "unknown").slice(0, 120);
+    const success = ok ? 1 : 0;
+    const ms = Math.max(0, Math.min(120000, Math.round(elapsedMs || 0)));
+    await env.DB.prepare(
+      "INSERT INTO usage_daily (day, model, requests, ok, fail, ms_total, ms_max) VALUES (?, ?, 1, ?, ?, ?, ?) " +
+      "ON CONFLICT(day, model) DO UPDATE SET requests = requests + 1, ok = ok + excluded.ok, fail = fail + excluded.fail, ms_total = ms_total + excluded.ms_total, ms_max = MAX(ms_max, excluded.ms_max)"
+    ).bind(day, model, success, success ? 0 : 1, ms, ms).run();
+  } catch (e) {
+    console.warn("usage metric write failed", String(e?.message || e).slice(0, 160));
+  }
+}
+
 async function callAI(env, messages, opts = {}) {
+  const started = Date.now();
+  const trace = opts.trace || {};
+  try {
+    const result = await callAIInner(env, messages, { ...opts, trace });
+    await recordDashboardUsage(env, trace, !isAIError(result), Date.now() - started);
+    return result;
+  } catch (e) {
+    await recordDashboardUsage(env, trace, false, Date.now() - started);
+    throw e;
+  }
+}
+
+async function callAIInner(env, messages, opts = {}) {
   const hasImage = messages.some((m) => Array.isArray(m.content) &&
     m.content.some((part) => part?.type === "image_url" || part?.type === "input_image"));
   const kayaConfigured = !!env.KAYA_API_KEY;
@@ -1407,6 +1445,21 @@ async function restoreFromGitHub(env) {
 }
 
 
+// Secure owner-only Telegram Mini App
+const dashJSON=(v,s=200)=>new Response(JSON.stringify(v),{status:s,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
+async function dashSign(k,m){const x=await crypto.subtle.importKey("raw",k,{name:"HMAC",hash:"SHA-256"},false,["sign"]);return new Uint8Array(await crypto.subtle.sign("HMAC",x,new TextEncoder().encode(m)))}
+const dashHex=a=>Array.from(a,x=>x.toString(16).padStart(2,"0")).join("");
+async function dashAuth(env,raw){if(!raw||raw.length>4096)return null;const p=new URLSearchParams(raw),h=p.get("hash");if(!h)return null;p.delete("hash");const data=[...p.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(x=>x[0]+"="+x[1]).join("\n");const k=await dashSign(new TextEncoder().encode("WebAppData"),String(env.TELEGRAM_TOKEN||""));const sig=dashHex(await dashSign(k,data));if(sig.length!==h.length)return null;let z=0;for(let i=0;i<sig.length;i++)z|=sig.charCodeAt(i)^h.charCodeAt(i);if(z)return null;const age=Date.now()/1000-Number(p.get("auth_date")||0);if(age< -60||age>3600)return null;try{const u=JSON.parse(p.get("user")||"null");return u&&u.id?u:null}catch{return null}}
+function dashboardPage(){const n=toB64(crypto.getRandomValues(new Uint8Array(16)));const html='<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>داشبورد ایجنت</title><script nonce="'+n+'" src="https://telegram.org/js/telegram-web-app.js"></script><style nonce="'+n+'">body{background:#111827;color:#eef2ff;font:14px Tahoma;padding:14px;max-width:700px;margin:auto}button{padding:9px;margin:4px;border:0;border-radius:8px;background:#456bd6;color:white}section{background:#1f2937;padding:14px;border-radius:12px;margin:10px 0}input,textarea{box-sizing:border-box;width:100%;padding:10px;margin:5px 0;background:#111827;color:white;border:1px solid #475569;border-radius:8px}textarea{min-height:70px}.item{padding:9px;border-top:1px solid #475569}small{color:#aab6ca}</style><h2>🎛 داشبورد ایجنت</h2><p id="status">در حال اتصال امن…</p><nav><button data-v="home">نمای کلی</button><button data-v="memory">حافظه</button><button data-v="skills">مهارت‌ها</button><button data-v="services">سرویس‌ها</button><button data-v="settings">تنظیمات</button><button data-v="audit">گزارش</button><button data-v="usage">آمار مصرف</button></nav><p id="msg"></p><main id="view"></main><script nonce="'+n+'">const tg=window.Telegram&&Telegram.WebApp;if(tg){tg.ready();tg.expand()}const init=tg?tg.initData:"";const $=x=>document.getElementById(x);const esc=x=>String(x||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;"}[c]));async function api(p,m,b){const r=await fetch("/api/dashboard/"+p,{method:m||"GET",headers:{"X-Tg-Init":init,...(b?{"Content-Type":"application/json"}:{})},body:b?JSON.stringify(b):undefined});const j=await r.json();if(!r.ok)throw Error(j.error||"خطا");return j}function note(t){$("msg").textContent=t||""}async function go(v){try{note("");let r;if(v==="home"){r=await api("state");$("view").innerHTML="<section>پیام‌ها: "+r.messages+"<br>حافظه: "+r.memories+"<br>مهارت‌ها: "+r.skills+"<br>سرویس‌ها: "+r.services+"<hr>مدل اصلی: "+esc(r.model)+"<br>ارائه‌دهنده: "+esc(r.provider)+"<br>پشتیبان: "+esc(r.fallbacks)+"<p><small>تنظیم مدل فقط‌خواندنی است تا DeepSeek و پشتیبان‌ها تغییر ناخواسته نکنند.</small></p><button onclick=\\"backup()\\">بکاپ فوری</button><button onclick=\\"testModel()\\">تست مدل</button></section>"}else if(v==="memory"){r=await api("memories");$("view").innerHTML="<section><textarea id=val placeholder=حافظه></textarea><button onclick=addMem()>افزودن</button></section><section>"+r.items.map(x=>"<div class=item>"+esc(x.content)+" <button onclick=delMem("+x.id+")>حذف</button></div>").join("")+"</section>"}else if(v==="skills"){r=await api("skills");$("view").innerHTML="<section><input id=nm placeholder=نام><textarea id=ins placeholder=دستورالعمل></textarea><button onclick=addSkill()>ذخیره</button></section><section>"+r.items.map(x=>"<div class=item><b>"+esc(x.name)+"</b> "+esc(x.instructions)+" <button onclick=\\"delSkill(\\'"+encodeURIComponent(x.name)+"\\')\\">حذف</button></div>").join("")+"</section>"}else if(v==="services"){r=await api("services");$("view").innerHTML="<section><input id=sn placeholder=نام><input id=sb placeholder=https://api.example.com><input id=st type=password placeholder=توکن><button onclick=addService()>اتصال رمزنگاری‌شده</button></section><section>"+r.items.map(x=>"<div class=item>"+esc(x.name)+" · "+esc(x.base_url)+" <button onclick=\\"delService(\\'"+encodeURIComponent(x.name)+"\\')\\">قطع</button></div>").join("")+"</section>"}else if(v==="settings"){r=await api("settings");$("view").innerHTML="<section>شخصیت<textarea id=persona>"+esc(r.persona)+"</textarea><button onclick=savePersona()>ذخیره</button><button onclick=resetPersona()>بازنشانی</button></section><section><button onclick=backup()>بکاپ GitHub</button><button onclick=restore()>بازیابی بکاپ</button></section><section><label><input id=sm type=checkbox "+(r.showModel?"checked":"")+"> نمایش مدل</label><label><input id=sl type=checkbox "+(r.showLearning?"checked":"")+"> نمایش یادگیری</label><button onclick=saveFlags()>ذخیره</button></section>"}else if(v==="audit"){r=await api("audit");$("view").innerHTML="<section>"+r.items.map(x=>"<div class=item>"+esc(x.service)+" "+esc(x.method)+" HTTP "+esc(x.status)+"<br><small>"+esc(x.url)+"</small></div>").join("")+"</section>"}else if(v==="usage"){r=await api("usage");$("view").innerHTML="<section><b>۱۴ روز اخیر</b><p>درخواست‌ها: "+r.totals.requests+" · موفق: "+r.totals.ok+" · ناموفق: "+r.totals.fail+"</p><p>میانگین زمان: "+(r.totals.requests?Math.round(r.totals.ms_total/r.totals.requests):0)+"ms</p></section><section>"+r.items.map(x=>"<div class=item><b>"+esc(x.day)+" · "+esc(x.model)+"</b><br>درخواست: "+x.requests+" · موفق: "+x.ok+" · ناموفق: "+x.fail+"<br><small>میانگین: "+(x.requests?Math.round(x.ms_total/x.requests):0)+"ms · بیشینه: "+x.ms_max+"ms</small></div>").join("")+"</section>"}}catch(e){note(e.message)}}async function act(f){try{await f();note("انجام شد ✓")}catch(e){note(e.message)}}function addMem(){act(async()=>{await api("memories","POST",{content:$("val").value});go("memory")})}function delMem(i){act(async()=>{await api("memories/"+i,"DELETE");go("memory")})}function addSkill(){act(async()=>{await api("skills","POST",{name:$("nm").value,instructions:$("ins").value});go("skills")})}function delSkill(n){act(async()=>{await api("skills/"+n,"DELETE");go("skills")})}function addService(){act(async()=>{await api("services","POST",{name:$("sn").value,base:$("sb").value,token:$("st").value});go("services")})}function delService(n){act(async()=>{await api("services/"+n,"DELETE");go("services")})}function savePersona(){act(()=>api("persona","POST",{persona:$("persona").value}))}function resetPersona(){act(async()=>{await api("persona","POST",{persona:""});go("settings")})}function saveFlags(){act(()=>api("settings","POST",{showModel:$("sm").checked,showLearning:$("sl").checked}))}function backup(){act(()=>api("backup","POST",{}))}function restore(){if(confirm("بازیابی بکاپ؟"))act(async()=>{await api("restore","POST",{});go("home")})}function testModel(){act(async()=>{const r=await api("test","POST",{});note(r.text+" · "+r.ms+"ms")})}document.querySelector("nav").onclick=e=>{const b=e.target.closest("button[data-v]");if(b)go(b.dataset.v)};(async()=>{try{const r=await api("state");$("status").textContent="ورود امن تأیید شد · "+esc(r.owner);go("home")}catch(e){$("status").textContent=e.message;$("view").textContent="از داخل تلگرام دستور /dashboard را بزن."}})();</script>';
+return new Response(html,{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+n+"' https://telegram.org; style-src 'nonce-"+n+"'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://web.telegram.org https://*.telegram.org https://telegram.org"}})}
+async function dashboardApi(req,env,url){try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await req.text()}catch{return dashJSON({error:"بدنه نامعتبر"},400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
+if(m==="GET"&&p==="state"){const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:env.KAYA_MODEL||env.AI_MODEL||"DeepSeek",provider:env.KAYA_API_KEY?"KayaAI / DeepSeek":"تنظیم‌نشده",fallbacks:[env.AI_FALLBACK_MODEL,env.AI_MODEL].filter(Boolean).join(" ← ")||"پیکربندی Worker"})}
+if(m==="GET"&&p==="memories")return dashJSON({items:(await env.DB.prepare("SELECT id,content FROM memories ORDER BY id DESC LIMIT 200").all()).results});if(m==="POST"&&p==="memories"){const v=String(b.content||"").trim().slice(0,300);if(!v)return bad("متن خالی است");await env.DB.prepare("INSERT OR IGNORE INTO memories(content,created_at) VALUES(?,?)").bind(v,Date.now()).run();return dashJSON({ok:true})}let x=p.match(/^memories\/(\d+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM memories WHERE id=?").bind(+x[1]).run();return dashJSON({ok:true})}
+if(m==="GET"&&p==="skills")return dashJSON({items:(await env.DB.prepare("SELECT name,instructions FROM skills ORDER BY name").all()).results});if(m==="POST"&&p==="skills"){const n=String(b.name||"").trim().slice(0,60),v=String(b.instructions||"").trim().slice(0,1200);if(!n||!v)return bad("نام و دستورالعمل لازم است");await env.DB.prepare("INSERT INTO skills(name,instructions,updated_at) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET instructions=excluded.instructions,updated_at=excluded.updated_at").bind(n,v,Date.now()).run();return dashJSON({ok:true})}x=p.match(/^skills\/(.+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM skills WHERE name=?").bind(decodeURIComponent(x[1])).run();return dashJSON({ok:true})}
+if(m==="GET"&&p==="services")return dashJSON({items:(await env.DB.prepare("SELECT name,base_url FROM credentials ORDER BY name").all()).results});if(m==="POST"&&p==="services"){if(!env.VAULT_KEY)return bad("VAULT_KEY تنظیم نشده");const n=String(b.name||"").toLowerCase(),t=String(b.token||"");if(!/^[a-z0-9_-]{2,30}$/.test(n)||t.length<6)return bad("نام یا توکن نامعتبر");let z;try{z=new URL(String(b.base||""))}catch{return bad("آدرس نامعتبر")}if(z.protocol!=="https:"||z.username||z.password)return bad("فقط HTTPS مجاز است");const enc=await encryptSecret(env,t);await env.DB.prepare("INSERT INTO credentials(name,base_url,header,prefix,secret_enc,created_at) VALUES(?,?,\'Authorization\',\'Bearer \',?,?) ON CONFLICT(name) DO UPDATE SET base_url=excluded.base_url,secret_enc=excluded.secret_enc").bind(n,(z.origin+z.pathname).replace(/\/$/,""),enc,Date.now()).run();return dashJSON({ok:true})}x=p.match(/^services\/([^/]+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM credentials WHERE name=?").bind(decodeURIComponent(x[1])).run();return dashJSON({ok:true})}
+if(m==="GET"&&p==="settings")return dashJSON({persona:(await getSetting(env,"persona"))||"",showModel:(await getSetting(env,"show_model"))!=="0",showLearning:(await getSetting(env,"show_learning"))!=="0"});if(m==="POST"&&p==="persona"){const v=String(b.persona||"").trim().slice(0,2000);if(v)await setSetting(env,"persona",v);else await env.DB.prepare("DELETE FROM settings WHERE key=\'persona\'").run();return dashJSON({ok:true})}if(m==="POST"&&p==="settings"){if(b.showModel!==undefined)await setSetting(env,"show_model",b.showModel?"1":"0");if(b.showLearning!==undefined)await setSetting(env,"show_learning",b.showLearning?"1":"0");return dashJSON({ok:true})}
+if(m==="GET"&&p==="usage"){const since=new Date(Date.now()-13*86400000).toISOString().slice(0,10);const rows=(await env.DB.prepare("SELECT day,model,requests,ok,fail,ms_total,ms_max FROM usage_daily WHERE day>=? ORDER BY day DESC,requests DESC LIMIT 80").bind(since).all()).results;const totals=rows.reduce((a,x)=>({requests:a.requests+x.requests,ok:a.ok+x.ok,fail:a.fail+x.fail,ms_total:a.ms_total+x.ms_total}),{requests:0,ok:0,fail:0,ms_total:0});return dashJSON({items:rows,totals})}
+if(m==="GET"&&p==="audit")return dashJSON({items:(await env.DB.prepare("SELECT ts,service,method,url,status,approved FROM audit ORDER BY id DESC LIMIT 50").all()).results});if(m==="POST"&&p==="backup"){const v=await backupToGitHub(env);if(v===false)return bad("GitHub تنظیم نشده",503);return dashJSON({ok:true})}if(m==="POST"&&p==="restore")return dashJSON({ok:true,result:await restoreFromGitHub(env)});if(m==="POST"&&p==="test"){const t=Date.now(),v=await callAI(env,[{role:"user",content:"فقط OK بنویس."}],{max_tokens:32,temperature:0});return dashJSON({ok:!isAIError(v),text:String(v).slice(0,250),ms:Date.now()-t})}return bad("مسیر پیدا نشد",404)}catch(e){console.error("dashboard api",e);return bad("خطای داخلی",500)}}
 // ==================== دیتابیس: ساخت خودکار جدول‌ها ====================
 
 let schemaReady = false;
@@ -1422,7 +1475,8 @@ async function ensureSchema(env) {
     q("CREATE INDEX IF NOT EXISTS idx_processed_updates_created_at ON processed_updates(created_at)"),
     q("CREATE TABLE IF NOT EXISTS credentials (name TEXT PRIMARY KEY, base_url TEXT, header TEXT, prefix TEXT, secret_enc TEXT, created_at INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, chat_id TEXT, kind TEXT, payload TEXT, created_at INTEGER)"),
-    q("CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, service TEXT, method TEXT, url TEXT, status INTEGER, approved INTEGER)")
+    q("CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, service TEXT, method TEXT, url TEXT, status INTEGER, approved INTEGER)"),
+    q("CREATE TABLE IF NOT EXISTS usage_daily (day TEXT, model TEXT, requests INTEGER NOT NULL DEFAULT 0, ok INTEGER NOT NULL DEFAULT 0, fail INTEGER NOT NULL DEFAULT 0, ms_total INTEGER NOT NULL DEFAULT 0, ms_max INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, model))")
   ]);
   schemaReady = true;
 }
