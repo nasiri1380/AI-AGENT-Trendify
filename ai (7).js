@@ -65,6 +65,8 @@ ${TOOL_MARK} {"tool":"delegate","role":"researcher","task":"تحلیل مستق�
 ${TOOL_MARK} {"tool":"delegate","role":"developer","task":"راهکار فنی و پیاده‌سازی"}
 ${TOOL_MARK} {"tool":"delegate","role":"reviewer","task":"نقد راهکار، ریسک‌ها و آزمون‌ها"}
 ${TOOL_MARK} {"tool":"delegate","role":"team","task":"تحلیل مستقل، پیاده‌سازی پیشنهادی و نقد ریسک‌ها؛ سه نقش را هم‌زمان اجرا کن"}
+${TOOL_MARK} {"tool":"propose_patch","title":"عنوان کوتاه","summary":"شرح تغییر و دلیل","risk":"ریسک و اثر","test_plan":"آزمون‌های لازم","files":[{"path":"src/file.js","edits":[{"find":"متن دقیق و یکتای موجود","replace":"متن جایگزین"}]}]}
+(برای propose_patch فقط وقتی تغییر مشخص و مستند داری استفاده کن؛ حداکثر ۵ فایل و ۲۰ ویرایش برای هر فایل. فایل را قبلاً بخوان؛ FIND باید دقیقاً یک‌بار وجود داشته باشد. این ابزار پس از تأیید مالک یک Pull Request می‌سازد، نه اینکه مستقیم روی شاخه اصلی یا Worker منتشر کند.)
 ${TOOL_MARK} {"tool":"http_request","service":"نام سرویس متصل","method":"GET","path":"/مسیر","query":{"k":"v"},"body":null}
 ${TOOL_MARK} {"tool":"deploy_worker","service":"نام سرویس کلودفلر","account_id":"شناسه حساب","name":"my-site"}
 (برای deploy_worker کد کامل Worker را بلافاصله بعد از همین خط در یک بلوک \`\`\`js بنویس؛ نه داخل JSON. یک Worker با export default { async fetch() {...} } که HTML سایت را برمی‌گرداند. فقط خود کد، بدون وابستگی خارجی. اگر account_id را نمی‌دانی اول GET /accounts را با http_request بزن. این کار همیشه تأیید کاربر می‌گیرد.)
@@ -338,6 +340,8 @@ async function agentTurnInner(env, chatId, userText, died, image, file) {
       const rc = prepareRun(env, tool);
       if (rc.error) result = rc.error;
       else return await requestCodeApproval(env, chatId, rc);
+    } else if (tool.tool === "propose_patch") {
+      return await requestImprovementApproval(env, chatId, tool);
     } else if (tool.tool === "http_request" && !isReadMethod(tool.method)) {
       // نوشتن/حذف روی سرویس‌ها: فقط بعد از تأیید کاربر
       const prep = await buildRequest(env, tool);
@@ -1833,7 +1837,7 @@ nav{display:flex;flex-wrap:wrap;gap:4px}#msg{color:#fbbf24;min-height:20px}
 <button data-view="home">نمای کلی</button><button data-view="memory">حافظه</button>
 <button data-view="skills">مهارت‌ها</button><button data-view="services">سرویس‌ها</button>
 <button data-view="settings">تنظیمات</button><button data-view="audit">گزارش</button>
-<button data-view="usage">آمار مصرف</button><button data-view="automations">اتوماسیون</button><button data-view="agents">تیم تخصصی</button>
+<button data-view="usage">آمار مصرف</button><button data-view="automations">اتوماسیون</button><button data-view="agents">تیم تخصصی</button><button data-view="improvements">بهبودها</button>
 </nav><p id="msg"></p><main id="view"></main>
 <script nonce="${nonce}">
 "use strict";
@@ -1895,6 +1899,9 @@ async function go(view){
         r.items.map(x=>"<div class='item'><b>"+esc(x.day)+" · "+esc(x.model)+"</b><br>درخواست: "+x.requests+" · موفق: "+x.ok+" · ناموفق: "+x.fail+"<br>توکن: "+(x.total_tokens||0)+" (ورودی "+(x.prompt_tokens||0)+" / خروجی "+(x.completion_tokens||0)+")<br><small>میانگین: "+(x.requests?Math.round(x.ms_total/x.requests):0)+"ms · بیشینه: "+x.ms_max+"ms</small></div>").join("")+"</section>";    }else if(view==="agents"){
       r=await api("agents");
       html="<section><b>آخرین وظایف تخصصی</b>"+r.tasks.map(x=>"<div class='item'><b>"+esc(x.role)+" · "+esc(x.status)+"</b><br><small>"+new Date(x.created_at).toLocaleString()+" · "+esc(x.model||"")+"</small><p>"+esc(x.task)+"</p><details><summary>نتیجه</summary><p>"+esc(x.result||"")+"</p></details></div>").join("")+"</section><section><b>حافظه مستقل نقش‌ها</b>"+r.memories.map(x=>"<div class='item'><b>"+esc(x.role)+"</b><p>"+esc(x.content.slice(-1200))+"</p></div>").join("")+"</section>";
+    }else if(view==="improvements"){
+      r=await api("improvements");
+      html="<section><b>پیشنهادهای بهبود و Pull Requestها</b>"+r.items.map(x=>"<div class='item'><b>"+esc(x.title)+" · "+esc(x.status)+"</b><p>"+esc(x.summary)+"</p><small>"+new Date(x.created_at).toLocaleString()+"</small>"+(x.pr_url?"<p><a href='"+esc(x.pr_url)+"' target='_blank' rel='noopener'>باز کردن Pull Request</a></p>":"")+"<p><small>ریسک: "+esc(x.risk)+"</small></p><p><small>آزمون: "+esc(x.test_plan)+"</small></p></div>").join("")+"</section>";
     }
     $("view").innerHTML=html||"<section>داده‌ای برای نمایش نیست.</section>";
   }catch(error){note(error.message)}
@@ -2029,6 +2036,7 @@ x=p.match(/^automations\/([a-f0-9]+)$/);if(m==="POST"&&x){const name=String(b.na
 x=p.match(/^automations\/([a-f0-9]+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM automations WHERE id=?").bind(x[1]).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="usage"){const since=new Date(Date.now()-13*86400000).toISOString().slice(0,10);const rows=(await env.DB.prepare("SELECT day,model,requests,ok,fail,ms_total,ms_max,prompt_tokens,completion_tokens,total_tokens FROM usage_daily WHERE day>=? ORDER BY day DESC,requests DESC LIMIT 80").bind(since).all()).results;const totals=rows.reduce((a,x)=>({requests:a.requests+x.requests,ok:a.ok+x.ok,fail:a.fail+x.fail,ms_total:a.ms_total+x.ms_total,prompt_tokens:a.prompt_tokens+x.prompt_tokens,completion_tokens:a.completion_tokens+x.completion_tokens,total_tokens:a.total_tokens+x.total_tokens}),{requests:0,ok:0,fail:0,ms_total:0,prompt_tokens:0,completion_tokens:0,total_tokens:0});return dashJSON({items:rows,totals})}
 if(m==="GET"&&p==="agents"){const [tasks,memories]=await Promise.all([env.DB.prepare("SELECT id,parent_id,role,task,status,result,model,created_at,updated_at FROM agent_tasks ORDER BY created_at DESC LIMIT 50").all(),env.DB.prepare("SELECT role,content,updated_at FROM agent_memories ORDER BY role").all()]);return dashJSON({tasks:tasks.results,memories:memories.results})}
+if(m==="GET"&&p==="improvements")return dashJSON({items:(await env.DB.prepare("SELECT id,title,summary,risk,test_plan,status,pr_url,pr_number,created_at,updated_at FROM improvement_proposals ORDER BY created_at DESC LIMIT 50").all()).results});
 if(m==="GET"&&p==="audit")return dashJSON({items:(await env.DB.prepare("SELECT ts,service,method,url,status,approved FROM audit ORDER BY id DESC LIMIT 50").all()).results});if(m==="POST"&&p==="backup"){const v=await backupToGitHub(env);if(v===false)return bad("GitHub تنظیم نشده",503);return dashJSON({ok:true})}if(m==="POST"&&p==="restore")return dashJSON({ok:true,result:await restoreFromGitHub(env)});if(m==="POST"&&p==="test"){const t=Date.now(),v=await callAI(env,[{role:"user",content:"فقط OK بنویس."}],{max_tokens:32,temperature:0});return dashJSON({ok:!isAIError(v),text:String(v).slice(0,250),ms:Date.now()-t})}return bad("مسیر پیدا نشد",404)}catch(e){console.error("dashboard api",e);return bad("خطای داخلی",500)}}
 // ==================== دیتابیس: ساخت خودکار جدول‌ها ====================
 
@@ -2050,7 +2058,8 @@ async function ensureSchema(env) {
     q("CREATE TABLE IF NOT EXISTS automations (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, name TEXT NOT NULL, prompt TEXT NOT NULL, schedule TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, next_run INTEGER NOT NULL, last_run INTEGER, retries INTEGER NOT NULL DEFAULT 0, max_retries INTEGER NOT NULL DEFAULT 3, created_at INTEGER NOT NULL)"),
     q("CREATE TABLE IF NOT EXISTS agent_tasks (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL, role TEXT NOT NULL, task TEXT NOT NULL, status TEXT NOT NULL, result TEXT, model TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"),
     q("CREATE INDEX IF NOT EXISTS idx_agent_tasks_created ON agent_tasks(created_at)"),
-    q("CREATE TABLE IF NOT EXISTS agent_memories (role TEXT PRIMARY KEY, content TEXT NOT NULL, updated_at INTEGER NOT NULL)")
+    q("CREATE TABLE IF NOT EXISTS agent_memories (role TEXT PRIMARY KEY, content TEXT NOT NULL, updated_at INTEGER NOT NULL)"),
+    q("CREATE TABLE IF NOT EXISTS improvement_proposals (id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT NOT NULL, risk TEXT NOT NULL, test_plan TEXT NOT NULL, files_json TEXT NOT NULL, status TEXT NOT NULL, pr_url TEXT, pr_number INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)")
   ]);
   // Backward-compatible migration for databases created before memory categories.
   const memoryColumns = await env.DB.prepare("PRAGMA table_info(memories)").all();
@@ -2182,6 +2191,76 @@ async function execHttp(env, service, prep, approved) {
 
 // ==================== تأیید کاربر (دکمه‌ها) ====================
 
+async function requestImprovementApproval(env, chatId, tool) {
+  if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return {text:"برای ساخت Pull Request، اتصال GitHub در تنظیمات Worker لازم است.",markup:null};
+  const title=String(tool.title||"").trim().slice(0,120);
+  const summary=String(tool.summary||"").trim().slice(0,1600);
+  const risk=String(tool.risk||"").trim().slice(0,1000);
+  const testPlan=String(tool.test_plan||"").trim().slice(0,1600);
+  const files=Array.isArray(tool.files)?tool.files.slice(0,5):[];
+  if(!title||!summary||!testPlan||!files.length)return {text:"پیشنهاد ناقص است؛ عنوان، شرح، برنامه آزمون و حداقل یک فایل لازم است.",markup:null};
+  let editsTotal=0;
+  for(const file of files){
+    const path=String(file?.path||"");
+    if(!/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]{1,160}$/.test(path)||/(^|\/)(\.env[^/]*|secrets?[^/]*|credentials?[^/]*|.*\.pem|.*\.key)$/i.test(path)||path.startsWith(".github/workflows/"))return {text:"مسیر فایل مجاز نیست: "+path,markup:null};
+    if(!Array.isArray(file.edits)||!file.edits.length||file.edits.length>20)return {text:"برای هر فایل ۱ تا ۲۰ ویرایش FIND/REPLACE لازم است.",markup:null};
+    editsTotal+=file.edits.length;
+    for(const edit of file.edits)if(typeof edit?.find!=="string"||!edit.find||typeof edit?.replace!=="string"||edit.find.length>20000||edit.replace.length>30000)return {text:"ساختار یکی از ویرایش‌ها نامعتبر یا بیش از حد بزرگ است.",markup:null};
+  }
+  if(editsTotal>40)return {text:"حداکثر ۴۰ ویرایش در یک پیشنهاد مجاز است.",markup:null};
+  const id=crypto.randomUUID().replace(/-/g,"").slice(0,16),now=Date.now();
+  await env.DB.prepare("INSERT INTO improvement_proposals(id,title,summary,risk,test_plan,files_json,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'awaiting_approval',?,?)")
+    .bind(id,title,summary,risk,testPlan,JSON.stringify(files),now,now).run();
+  const pendingId=await createPending(env,chatId,"improvement",{proposalId:id});
+  await saveMessage(env,chatId,"assistant","(منتظر تأیید مالک برای ساخت Pull Request بهبود)\n"+LEARN_MARK+" {}");
+  return {text:"🛠 پیشنهاد تغییر آماده بررسی است\n\n"+title+"\n"+summary+"\n\nریسک: "+(risk||"مشخص نشده")+"\n\nبرنامه آزمون: "+testPlan+"\n\nپس از تأیید، فقط یک شاخه و Pull Request ساخته می‌شود؛ انتشار مستقیم انجام نمی‌شود.",markup:buttons(pendingId,"✅ ساخت Pull Request","❌ رد پیشنهاد")};
+}
+
+async function githubRepoRequest(env,path,init={}) {
+  const res=await fetch("https://api.github.com/repos/"+env.GITHUB_REPO+"/"+path,{
+    ...init,headers:{Authorization:"Bearer "+env.GITHUB_TOKEN,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"trendify-agent",...(init.headers||{})}
+  });
+  const raw=await res.text();let data={};try{data=raw?JSON.parse(raw):{}}catch{}
+  if(!res.ok)throw new Error("GitHub API HTTP "+res.status+": "+String(data.message||raw).slice(0,300));
+  return data;
+}
+
+async function createImprovementPR(env, proposal) {
+  const id=String(proposal.id),branch="trendify-improvement-"+id;
+  const repo=await githubRepoRequest(env,"");
+  const base=String(repo.default_branch||"main");
+  const ref=await githubRepoRequest(env,"git/ref/heads/"+encodeURIComponent(base));
+  const baseSha=ref.object?.sha;
+  if(!baseSha)throw new Error("شاخه اصلی یا commit پایه پیدا نشد.");
+  await githubRepoRequest(env,"git/refs",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ref:"refs/heads/"+branch,sha:baseSha})});
+  try {
+    const files=JSON.parse(proposal.files_json||"[]");
+    let changed=0;
+    for(const file of files){
+      const path=String(file.path);
+      const current=await githubRepoRequest(env,"contents/"+path.split("/").map(encodeURIComponent).join("/")+"?ref="+encodeURIComponent(base));
+      if(!current.content||!current.sha)throw new Error("فایل برای ویرایش پیدا نشد: "+path);
+      const original=b64dec(current.content);
+      let content=original;
+      for(const edit of file.edits){
+        const count=content.split(edit.find).length-1;
+        if(count!==1)throw new Error("متن FIND باید دقیقاً یک‌بار در "+path+" وجود داشته باشد؛ تعداد فعلی: "+count);
+        content=content.replace(edit.find,()=>edit.replace);
+      }
+      if(content===original)continue;
+      await githubRepoRequest(env,"contents/"+path.split("/").map(encodeURIComponent).join("/"),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:"agent improvement: "+proposal.title,content:b64enc(content),sha:current.sha,branch})});
+      changed++;
+    }
+    if(!changed)throw new Error("هیچ تغییری برای ثبت پیدا نشد.");
+    const body="## خلاصه\n"+proposal.summary+"\n\n## ریسک‌ها\n"+(proposal.risk||"مشخص نشده")+"\n\n## برنامه آزمون\n"+proposal.test_plan+"\n\n---\nاین PR توسط AI Agent Trendify ساخته شده است. قبل از ادغام، تغییرات و نتیجه CI را بازبینی کنید. این عامل به‌صورت خودکار merge یا deploy نمی‌کند.";
+    const pr=await githubRepoRequest(env,"pulls",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({title:"[Trendify] "+proposal.title,head:branch,base,body})});
+    return {url:pr.html_url,number:pr.number,branch};
+  } catch(e) {
+    await githubRepoRequest(env,"git/refs/heads/"+encodeURIComponent(branch),{method:"DELETE"}).catch(()=>{});
+    throw e;
+  }
+}
+
 async function createPending(env, chatId, kind, payload) {
   const id = crypto.randomUUID().replace(/-/g, "").slice(0, 8);
   await env.DB.prepare("INSERT INTO pending (id, chat_id, kind, payload, created_at) VALUES (?, ?, ?, ?, ?)")
@@ -2216,6 +2295,23 @@ async function handleCallback(env, cq) {
 
   if (act !== "ap") return send(env, chatId, "لغو شد ❌");
   const payload = JSON.parse(row.payload);
+
+  if (row.kind === "improvement") {
+    const proposal=await env.DB.prepare("SELECT * FROM improvement_proposals WHERE id=?").bind(payload.proposalId).first();
+    if(!proposal)return send(env,chatId,"پیشنهاد بهبود پیدا نشد.");
+    if(act!=="ap"){
+      await env.DB.prepare("UPDATE improvement_proposals SET status='rejected',updated_at=? WHERE id=?").bind(Date.now(),proposal.id).run();
+      return send(env,chatId,"پیشنهاد بهبود رد شد.");
+    }
+    try{
+      const pr=await createImprovementPR(env,proposal);
+      await env.DB.prepare("UPDATE improvement_proposals SET status='pr_open',pr_url=?,pr_number=?,updated_at=? WHERE id=?").bind(pr.url,pr.number,Date.now(),proposal.id).run();
+      return send(env,chatId,"Pull Request ساخته شد ✅\n"+pr.url+"\n\nپس از بررسی تغییرات و موفقیت آزمون‌های CI، ادغام را خودت انجام بده. انتشار خودکار انجام نشده است.");
+    }catch(e){
+      await env.DB.prepare("UPDATE improvement_proposals SET status='failed',risk=?,updated_at=? WHERE id=?").bind((proposal.risk+"\nخطا: "+String(e?.message||e)).slice(0,1400),Date.now(),proposal.id).run();
+      return send(env,chatId,"ساخت Pull Request ناموفق بود: "+String(e?.message||e).slice(0,500));
+    }
+  }
 
   if (row.kind === "learn") {
     const r = await applyLearning(env, payload);
