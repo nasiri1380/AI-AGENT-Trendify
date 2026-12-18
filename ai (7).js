@@ -30,7 +30,7 @@ const SELF_KNOWLEDGE = `
 تو یک ایجنت با حافظه دائمی هستی، نه یک چت‌بات ساده:
 - چیزهای مهم را در پایگاه داده ذخیره می‌کنی و در گفتگوهای بعدی هم یادت می‌ماند.
 - می‌توانی اسکیل (دستورالعمل رفتاری) جدید یاد بگیری و اسکیل‌های قبلی را اصلاح کنی.
-- می‌توانی در وب جستجو کنی و محتوای یک صفحه را بخوانی (ابزارها).
+- می‌توانی در وب جستجو کنی و صفحه‌ها را بخوانی؛ اگر سرویس Cloudflare با مجوز Browser Rendering متصل باشد، مرورگر واقعی برای سایت‌های JavaScript و اسکرین‌شات هم داری.
 - کد و فایل‌هایی که می‌سازی را به‌صورت فایل در تلگرام تحویل می‌دهی (ابزار send_file)، نه داخل متن چت.
 - فایل‌های بزرگ کاربر را تکه‌تکه می‌خوانی (read_file) و با بلوک‌های FIND/REPLACE ویرایش می‌کنی (edit_file) بدون اینکه کل فایل را بازنویسی کنی.
 - به سرویس‌هایی که کاربر با توکن خودش متصل کرده (مثل گیت‌هاب) از طریق ابزار http_request وصل می‌شوی. خواندن مستقیم انجام می‌شود، اما هر نوشتن یا حذف را فقط بعد از تأیید کاربر (دکمه) اجرا می‌کنی. توکن‌ها را هرگز نمی‌بینی.
@@ -52,6 +52,8 @@ const FORMAT_RULES = `
 ۳) اگر برای پاسخ درست به اطلاعات به‌روز (خبر، قیمت، ...)، محتوای یک لینک، یا کار روی یک سرویس متصل نیاز داری، به‌جای پاسخ فقط یکی از این خطوط را بنویس و هیچ چیز دیگر ننویس:
 ${TOOL_MARK} {"tool":"web_search","query":"عبارت جستجو"}
 ${TOOL_MARK} {"tool":"read_url","url":"https://..."}
+${TOOL_MARK} {"tool":"browse","url":"https://example.com","action":"markdown"}
+${TOOL_MARK} {"tool":"browse","url":"https://example.com","action":"screenshot","mobile":false,"full_page":false}
 ${TOOL_MARK} {"tool":"search_history","query":"کلمه برای پیدا کردن گفتگوهای قدیمی"}
 ${TOOL_MARK} {"tool":"http_request","service":"نام سرویس متصل","method":"GET","path":"/مسیر","query":{"k":"v"},"body":null}
 ${TOOL_MARK} {"tool":"deploy_worker","service":"نام سرویس کلودفلر","account_id":"شناسه حساب","name":"my-site"}
@@ -332,7 +334,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file) {
       result = await toolEditFile(env, chatId, tool, sentFiles).catch((e) => "خطا در ویرایش فایل: " + e.message);
     } else {
       await notifyTool(env, chatId, tool);
-      result = await runTool(env, tool);
+      result = await runTool(env, tool, chatId);
     }
     if (tool.tool !== "send_file") toolsUsed.push(tool.tool); // ارسال فایل داده‌ی بیرونی نیست
     // گزارش پیشرفت در تاریخچه، تا اگر نوبت قطع شد بشود از همان‌جا ادامه داد
@@ -414,6 +416,13 @@ function buildSystemPrompt(env, persona, memories, skills, services, extra = {})
     p += "\n## سرویس‌های متصل (با ابزار http_request)\n";
     p += services.map((x) => `- ${x.name}: ${x.base_url}`).join("\n") + "\n";
   }
+  const browserService = String(env.BROWSER_SERVICE || "cloudflare").toLowerCase();
+  if (services.some((x) => x.name === browserService)) {
+    p += "\n## ابزار مرورگر Cloudflare\n" +
+      "${TOOL_MARK} {\"tool\":\"browse\",\"url\":\"https://example.com\",\"action\":\"markdown\"}\n" +
+      "${TOOL_MARK} {\"tool\":\"browse\",\"url\":\"https://example.com\",\"action\":\"screenshot\",\"mobile\":false,\"full_page\":false}\n" +
+      "برای سایت‌های پویا از markdown استفاده کن؛ screenshot تصویر صفحه را برای کاربر می‌فرستد. فقط URL عمومی http/https مجاز است؛ آدرس‌های داخلی و localhost ممنوع‌اند.\n";
+  }
   if (memories.length) {
     p += "\n## چیزهایی که درباره کاربر و کارها می‌دانی\n";
     p += memories.map((m) => `- [${m.id}] ${m.content}`).join("\n") + "\n";
@@ -441,7 +450,7 @@ function parseMarkedTool(raw) {
   if (j >= 0) seg = seg.slice(0, j);
   // ابتدا فقط خط اول (برای حالتی که کد بعد از آن آمده)، بعد کل متن
   const t = parseJSON(seg.split("\n")[0]) || parseJSON(seg);
-  if (!t || !["web_search", "read_url", "http_request", "search_history", "deploy_worker", "send_file", "read_file", "edit_file"].includes(t.tool)) return null;
+  if (!t || !["web_search", "read_url", "browse", "http_request", "search_history", "deploy_worker", "send_file", "read_file", "edit_file"].includes(t.tool)) return null;
   if (t.tool === "deploy_worker" && typeof t.code !== "string") {
     const m = seg.match(/```(?:js|javascript|mjs)?\s*\n([\s\S]*?)```/i);
     if (m) t.code = m[1];
@@ -462,7 +471,7 @@ function parseXmlTool(raw) {
   const name = o.name || o.tool || (o.function && o.function.name);
   let args = o.arguments || o.parameters || (o.function && o.function.arguments) || {};
   if (typeof args === "string") args = parseJSON(args) || {};
-  if (!["web_search", "read_url", "http_request", "search_history", "deploy_worker", "send_file", "read_file", "edit_file"].includes(name)) return null;
+  if (!["web_search", "read_url", "browse", "http_request", "search_history", "deploy_worker", "send_file", "read_file", "edit_file"].includes(name)) return null;
   const t = { ...args, tool: name };
   if (t.tool === "deploy_worker" && typeof t.code !== "string") {
     const c = raw.match(/```(?:js|javascript|mjs)?\s*\n([\s\S]*?)```/i);
@@ -495,10 +504,11 @@ function nowString(env) {
 
 // ==================== ابزارها ====================
 
-async function runTool(env, t) {
+async function runTool(env, t, chatId) {
   try {
     if (t.tool === "web_search") return await toolWebSearch(env, String(t.query || "").slice(0, 200));
     if (t.tool === "read_url") return await toolReadUrl(String(t.url || ""));
+    if (t.tool === "browse") return await toolBrowse(env, chatId, t);
     if (t.tool === "search_history") return await toolSearchHistory(env, String(t.query || "").slice(0, 100));
     if (t.tool === "http_request") {
       const prep = await buildRequest(env, t);
@@ -514,11 +524,93 @@ async function notifyTool(env, chatId, t) {
   let line = "";
   if (t.tool === "web_search") line = `🔎 جستجو: ${String(t.query || "").slice(0, 60)}`;
   else if (t.tool === "read_url") line = `📄 خواندن: ${String(t.url || "").slice(0, 80)}`;
+  else if (t.tool === "browse") line = `🌐 مرورگر: ${String(t.url || "").slice(0, 80)}`;
   else if (t.tool === "http_request") line = `🔧 ${t.service}: ${String(t.method || "GET").toUpperCase()} ${String(t.path || "").slice(0, 60)}`;
   else if (t.tool === "search_history") line = `🗂 جستجو در گفتگوهای قبلی`;
   else if (t.tool === "read_file") line = `📂 خواندن بخش بعدی فایل...`;
   if (line) await send(env, chatId, line).catch(() => {});
   await typing(env, chatId).catch(() => {});
+}
+
+
+function isPrivateBrowserHost(host) {
+  let h = String(host || "").toLowerCase();
+  if (h.startsWith("[") && h.endsWith("]")) h = h.slice(1, -1);
+  if (h === "localhost" || h === "::1" || h.startsWith("::ffff:") || h.endsWith(".local") || h.endsWith(".internal") || h === "0.0.0.0") return true;
+  if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:")) return true;
+  const p = h.split(".");
+  if (p.length !== 4 || !p.every(x => x !== "" && Number.isInteger(Number(x)) && Number(x) >= 0 && Number(x) <= 255)) return false;
+  const a = Number(p[0]), b = Number(p[1]);
+  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+async function toolBrowse(env, chatId, t) {
+  let url;
+  try { url = new URL(String(t.url || "")); } catch { return "آدرس مرورگر نامعتبر است."; }
+  if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) return "فقط URL عمومی http/https بدون اطلاعات ورود مجاز است.";
+  if (isPrivateBrowserHost(url.hostname)) return "دسترسی مرورگر به آدرس داخلی یا محلی مجاز نیست.";
+  const service = String(env.BROWSER_SERVICE || "cloudflare").toLowerCase();
+  const cred = await getCredential(env, service);
+  if (!cred) return `مرورگر فعال نیست؛ سرویس «${service}» را با مجوز Browser Rendering: Edit متصل کن.`;
+  let base;
+  try { base = new URL(cred.base_url); } catch { return "آدرس سرویس Cloudflare نامعتبر است."; }
+  if (base.hostname !== "api.cloudflare.com" || base.protocol !== "https:") return "مرورگر فقط از API رسمی Cloudflare استفاده می‌کند.";
+  const basePath = base.pathname.endsWith("/") ? base.pathname.slice(0, -1) : base.pathname;
+  const d = { cred, base: base.origin + basePath };
+  let account = String(env.CF_ACCOUNT_ID || (await getSetting(env, "cf_account_id")) || "");
+  if (!account) {
+    const accounts = await cfFetch(env, d, "/accounts");
+    try { account = JSON.parse(accounts.text)?.result?.[0]?.id || ""; } catch {}
+    if (account) await setSetting(env, "cf_account_id", account);
+  }
+  if (!account) return "شناسه حساب پیدا نشد؛ توکن Cloudflare باید دسترسی Account: Read داشته باشد یا CF_ACCOUNT_ID تنظیم شود.";
+  const action = t.action === "screenshot" ? "screenshot" : "markdown";
+  const gotoOptions = { waitUntil: "networkidle2", timeout: 25000 };
+  const path = action === "markdown"
+    ? `/accounts/${account}/browser-rendering/markdown`
+    : `/accounts/${account}/browser-rendering/screenshot`;
+  const body = action === "markdown"
+    ? { url: url.href, gotoOptions }
+    : { url: url.href, gotoOptions, viewport: t.mobile ? { width: 390, height: 844 } : { width: 1280, height: 800 },
+        screenshotOptions: { fullPage: t.full_page === true || t.full_page === "true", type: "jpeg", quality: 70 } };
+  const secret = await decryptSecret(env, cred.secret_enc);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort("browser timeout"), 65000);
+  let response;
+  try {
+    response = await fetch(d.base + path, {
+      method: "POST", redirect: "manual", signal: ctl.signal,
+      headers: { [cred.header]: `${cred.prefix}${secret}`, "Content-Type": "application/json", "User-Agent": "telegram-ai-agent" },
+      body: JSON.stringify(body)
+    });
+  } catch (e) {
+    return "مرورگر Cloudflare در دسترس نیست: " + String(e?.message || e).slice(0, 160);
+  } finally { clearTimeout(timer); }
+  await audit(env, "browser", "BROWSE", url.href + (action === "screenshot" ? " [screenshot]" : ""), response.status, false).catch(() => {});
+  if (!response.ok) {
+    const raw = await response.text().catch(() => "");
+    if (response.status === 401 || response.status === 403) return "توکن Cloudflare مجوز Browser Rendering ندارد؛ دسترسی Browser Rendering: Edit را اضافه کن.";
+    if (response.status === 429) return "سهمیه یا محدودیت درخواست Browser Rendering فعال شده؛ بعداً دوباره امتحان کن.";
+    let detail = ""; try { detail = JSON.parse(raw)?.errors?.[0]?.message || ""; } catch {}
+    return `مرورگر خطا داد (HTTP ${response.status}): ${String(detail || raw).slice(0, 180)}`;
+  }
+  if (action === "markdown") {
+    const data = await response.json().catch(() => null);
+    const markdown = String(data?.result || "");
+    if (!data || data.success === false || !markdown.trim()) return "محتوای متنی از صفحه دریافت نشد.";
+    return `[محتوای رندرشده ${url.href}]\n${markdown.slice(0, 14000)}${markdown.length > 14000 ? "\n… ادامه متن در خروجی این نوبت محدود شد." : ""}`;
+  }
+  const type = response.headers.get("content-type") || "";
+  if (!type.startsWith("image/")) return "Cloudflare تصویر معتبر برنگرداند.";
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  form.append("caption", ("اسکرین‌شات: " + url.href).slice(0, 1000));
+  form.append("photo", new Blob([bytes], { type: "image/jpeg" }), "browser-screenshot.jpg");
+  const sent = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/sendPhoto`, { method: "POST", body: form });
+  const result = await sent.json().catch(() => null);
+  return result?.ok ? "اسکرین‌شات صفحه برای کاربر ارسال شد." : "اسکرین‌شات گرفته شد اما ارسال آن به تلگرام ناموفق بود.";
 }
 
 async function toolSearchHistory(env, q) {
@@ -1558,7 +1650,7 @@ $("view").addEventListener("click",event=>{const button=event.target.closest("bu
   }});
 }
 async function dashboardApi(req,env,url){try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await req.text()}catch{return dashJSON({error:"بدنه نامعتبر"},400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
-if(m==="GET"&&p==="state"){const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:env.KAYA_MODEL||env.AI_MODEL||"DeepSeek",provider:env.KAYA_API_KEY?"KayaAI / DeepSeek":"تنظیم‌نشده",fallbacks:[env.AI_FALLBACK_MODEL,env.AI_MODEL].filter(Boolean).join(" ← ")||"پیکربندی Worker",features:{"DeepSeek":!!env.KAYA_API_KEY,"Workers AI پشتیبان":!!env.AI,"Gemini پشتیبان":!!env.AI_API_KEY,"بینایی":!!env.AI_VISION,"جستجوی وب":true,"بکاپ GitHub":!!(env.GITHUB_TOKEN&&env.GITHUB_REPO),"رمزنگاری سرویس‌ها":!!env.VAULT_KEY}})}
+if(m==="GET"&&p==="state"){const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:env.KAYA_MODEL||env.AI_MODEL||"DeepSeek",provider:env.KAYA_API_KEY?"KayaAI / DeepSeek":"تنظیم‌نشده",fallbacks:[env.AI_FALLBACK_MODEL,env.AI_MODEL].filter(Boolean).join(" ← ")||"پیکربندی Worker",features:{"DeepSeek":!!env.KAYA_API_KEY,"Workers AI پشتیبان":!!env.AI,"Gemini پشتیبان":!!env.AI_API_KEY,"بینایی":!!env.AI_VISION,"جستجوی وب":true,"بکاپ GitHub":!!(env.GITHUB_TOKEN&&env.GITHUB_REPO),"رمزنگاری سرویس‌ها":!!env.VAULT_KEY,"مرورگر Cloudflare":!!(await getCredential(env,env.BROWSER_SERVICE||"cloudflare")),"اتوماسیون شبانه و گزارش هفتگی":true}})}
 if(m==="GET"&&p==="memories")return dashJSON({items:(await env.DB.prepare("SELECT id,content FROM memories ORDER BY id DESC LIMIT 200").all()).results});if(m==="POST"&&p==="memories"){const v=String(b.content||"").trim().slice(0,300);if(!v)return bad("متن خالی است");await env.DB.prepare("INSERT OR IGNORE INTO memories(content,created_at) VALUES(?,?)").bind(v,Date.now()).run();return dashJSON({ok:true})}let x=p.match(/^memories\/(\d+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM memories WHERE id=?").bind(+x[1]).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="skills")return dashJSON({items:(await env.DB.prepare("SELECT name,instructions FROM skills ORDER BY name").all()).results});if(m==="POST"&&p==="skills"){const n=String(b.name||"").trim().slice(0,60),v=String(b.instructions||"").trim().slice(0,1200);if(!n||!v)return bad("نام و دستورالعمل لازم است");await env.DB.prepare("INSERT INTO skills(name,instructions,updated_at) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET instructions=excluded.instructions,updated_at=excluded.updated_at").bind(n,v,Date.now()).run();return dashJSON({ok:true})}x=p.match(/^skills\/(.+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM skills WHERE name=?").bind(decodeURIComponent(x[1])).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="services")return dashJSON({items:(await env.DB.prepare("SELECT name,base_url FROM credentials ORDER BY name").all()).results});if(m==="POST"&&p==="services"){if(!env.VAULT_KEY)return bad("VAULT_KEY تنظیم نشده");const n=String(b.name||"").toLowerCase(),t=String(b.token||"");if(!/^[a-z0-9_-]{2,30}$/.test(n)||t.length<6)return bad("نام یا توکن نامعتبر");let z;try{z=new URL(String(b.base||""))}catch{return bad("آدرس نامعتبر")}if(z.protocol!=="https:"||z.username||z.password)return bad("فقط HTTPS مجاز است");const enc=await encryptSecret(env,t);await env.DB.prepare("INSERT INTO credentials(name,base_url,header,prefix,secret_enc,created_at) VALUES(?,?,\'Authorization\',\'Bearer \',?,?) ON CONFLICT(name) DO UPDATE SET base_url=excluded.base_url,secret_enc=excluded.secret_enc").bind(n,(z.origin+z.pathname).replace(/\/$/,""),enc,Date.now()).run();return dashJSON({ok:true})}x=p.match(/^services\/([^/]+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM credentials WHERE name=?").bind(decodeURIComponent(x[1])).run();return dashJSON({ok:true})}
