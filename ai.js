@@ -1344,6 +1344,7 @@ async function handleCommand(env, chatId, text, msgId) {
             const value=await fn(trace),ok=!isAIError(value),elapsed=Date.now()-started;
             trace.primary=model;
             await recordDashboardUsage(env,trace,ok,elapsed);
+            await recordProviderEvent(env,name,model,ok,elapsed,value);
             return ok?`${name}: ✅ پاسخ داد (${(elapsed/1000).toFixed(1)} ثانیه)`:`${name}: ❌ ${String(value).slice(AI_ERR.length+1,AI_ERR.length+150)}`;
           }catch(e){return `${name}: ❌ ${String(e?.message||e).slice(0,140)}`;}
         };
