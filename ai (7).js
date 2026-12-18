@@ -497,8 +497,7 @@ async function runTool(env, t) {
     }
   } catch (e) {
     return "خطا در اجرای ابزار: " + e.message;
-  }
-  return "ابزار ناشناخته.";
+  }  return "ابزار ناشناخته.";
 }
 
 async function notifyTool(env, chatId, t) {
@@ -997,8 +996,7 @@ async function callAI(env, messages, opts = {}) {
     const kaya = await callProvider({
       url: env.KAYA_API_URL || KAYA_API_URL_DEFAULT,
       key: env.KAYA_API_KEY,
-      model: env.KAYA_MODEL || KAYA_MODEL_DEFAULT
-    }, messages, opts, 1);
+      model: env.KAYA_MODEL || KAYA_MODEL_DEFAULT    }, messages, opts, 1);
     if (!isAIError(kaya)) {
       kayaSkipUntil = 0;
       if (opts.trace) opts.trace.primary = env.KAYA_MODEL || KAYA_MODEL_DEFAULT;
@@ -1497,8 +1495,7 @@ async function execHttp(env, service, prep, approved) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 15000);
   let status = 0, text = "";
-  try {
-    const res = await fetch(prep.url, {
+  try {    const res = await fetch(prep.url, {
       method: prep.method,
       headers,
       body: prep.bodyText || undefined,
