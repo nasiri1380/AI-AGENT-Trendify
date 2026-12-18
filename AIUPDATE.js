@@ -1320,40 +1320,36 @@ async function handleCommand(env, chatId, text, msgId) {
     }
 
     case "/model": {
-      const deepseekReady = !!env.KAYA_API_KEY;
-      const qwenReady = !!(env.AI && typeof env.AI.run === "function");
-      const geminiReady = !!(env.AI_API_URL && env.AI_API_KEY && env.AI_MODEL);
-      let t = "🧠 ترتیب مسیریابی مدل‌ها\\n";
-      t += `۱) DeepSeek اصلی: ${env.KAYA_MODEL || KAYA_MODEL_DEFAULT} — ${deepseekReady ? "فعال" : "تنظیم نشده"}\\n`;
-      t += `۲) Workers AI / Qwen پشتیبان اول: ${env.AI_PRIMARY_MODEL || WORKERS_AI_MODEL_DEFAULT} — ${qwenReady ? "فعال" : "تنظیم نشده"}\\n`;
-      t += `۳) Gemini پشتیبان دوم: ${env.AI_MODEL || "gemini"} — ${geminiReady ? "فعال" : "تنظیم نشده"}\\n`;
-      t += "\\nدرخواست متنی: DeepSeek ← Qwen ← Gemini. درخواست تصویری از DeepSeek عبور می‌کند و ابتدا مسیر بینایی Qwen و سپس Gemini را امتحان می‌کند.\\n";
-      if (arg === "test") {
-        const probe = async (name, fn) => {
-          const started = Date.now();
-          try {
-            const value = await fn();
-            return isAIError(value)
-              ? `${name}: ❌ ${String(value).slice(AI_ERR.length + 1, AI_ERR.length + 150)}`
-              : `${name}: ✅ پاسخ داد (${((Date.now() - started) / 1000).toFixed(1)} ثانیه)`;
-          } catch (e) {
-            return `${name}: ❌ ${String(e?.message || e).slice(0, 140)}`;
-          }
+      const rows=await env.DB.prepare("SELECT provider,secret_enc,enabled FROM model_settings").all().catch(()=>({results:[]}));
+      const map=new Map((rows.results||[]).map(x=>[x.provider,x]));
+      const ds=map.get("deepseek"), qw=map.get("qwen"), gm=map.get("gemini");
+      const deepseekKey=ds?.secret_enc?await decryptSecret(env,ds.secret_enc).catch(()=>env.KAYA_API_KEY||""):(env.KAYA_API_KEY||"");
+      const geminiKey=gm?.secret_enc?await decryptSecret(env,gm.secret_enc).catch(()=>env.AI_API_KEY||""):(env.AI_API_KEY||"");
+      const deepseekReady=ds?.enabled!==0&&!!deepseekKey;
+      const qwenReady=qw?.enabled!==0&&!!(env.AI&&typeof env.AI.run==="function");
+      const geminiReady=gm?.enabled!==0&&!!(env.AI_API_URL&&geminiKey&&env.AI_MODEL);
+      let t="🧠 ترتیب ثابت مسیریابی مدل‌ها\\n";
+      t+=`۱) DeepSeek اصلی: ${env.KAYA_MODEL||KAYA_MODEL_DEFAULT} — ${deepseekReady?"فعال":"غیرفعال/تنظیم‌نشده"}\\n`;
+      t+=`۲) Workers AI / Qwen پشتیبان اول: ${env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT} — ${qwenReady?"فعال":"غیرفعال/تنظیم‌نشده"}\\n`;
+      t+=`۳) Gemini پشتیبان دوم: ${env.AI_MODEL||"gemini"} — ${geminiReady?"فعال":"غیرفعال/تنظیم‌نشده"}\\n`;
+      t+="\\nترتیب اصلی از پنل قابل تغییر نیست؛ فقط کلیدهای جایگزین و فعال/غیرفعال‌سازی قابل مدیریت‌اند.\\n";
+      if(arg==="test"){
+        const probe=async(name,model,fn)=>{
+          const started=Date.now(),trace={};
+          try{
+            const value=await fn(trace),ok=!isAIError(value),elapsed=Date.now()-started;
+            trace.primary=model;
+            await recordDashboardUsage(env,trace,ok,elapsed);
+            return ok?`${name}: ✅ پاسخ داد (${(elapsed/1000).toFixed(1)} ثانیه)`:`${name}: ❌ ${String(value).slice(AI_ERR.length+1,AI_ERR.length+150)}`;
+          }catch(e){return `${name}: ❌ ${String(e?.message||e).slice(0,140)}`;}
         };
-        t += "\\n🔬 تست مستقل هر مسیر:\\n";
-        t += await probe("DeepSeek", () => deepseekReady
-          ? callProvider({url:env.KAYA_API_URL||KAYA_API_URL_DEFAULT,key:env.KAYA_API_KEY,model:env.KAYA_MODEL||KAYA_MODEL_DEFAULT},[{role:"user",content:"فقط OK بنویس."}],{max_tokens:32,temperature:0},1)
-          : `${AI_ERR} کلید تنظیم نشده`) + "\\n";
-        t += await probe("Workers AI / Qwen", () => qwenReady
-          ? callWorkersAI(env,[{role:"user",content:"فقط OK بنویس."}],{max_tokens:32,temperature:0,timeout_ms:15000})
-          : `${AI_ERR} binding در دسترس نیست`) + "\\n";
-        t += await probe("Gemini", () => geminiReady
-          ? callProvider({url:env.AI_API_URL,key:env.AI_API_KEY,model:env.AI_MODEL,effort:env.AI_REASONING_EFFORT},[{role:"user",content:"فقط OK بنویس."}],{max_tokens:32,temperature:0},1)
-          : `${AI_ERR} تنظیمات کامل نیست`) + "\\n";
-      } else {
-        t += "\\nبرای تست زنده و مستقل هر سه مسیر: /model test";
-      }
-      return send(env, chatId, t);
+        const msgs=[{role:"user",content:"فقط OK بنویس."}];
+        t+="\\n🔬 تست مستقل هر مسیر:\\n";
+        t+=await probe("DeepSeek",env.KAYA_MODEL||KAYA_MODEL_DEFAULT,trace=>deepseekReady?callProvider({url:env.KAYA_API_URL||KAYA_API_URL_DEFAULT,key:deepseekKey,model:env.KAYA_MODEL||KAYA_MODEL_DEFAULT},msgs,{max_tokens:32,temperature:0,trace},1):`${AI_ERR} provider غیرفعال یا کلید تنظیم نشده`)+"\\n";
+        t+=await probe("Workers AI / Qwen",env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,trace=>qwenReady?callWorkersAI(env,msgs,{max_tokens:32,temperature:0,timeout_ms:15000,trace}):`${AI_ERR} provider غیرفعال یا binding در دسترس نیست`)+"\\n";
+        t+=await probe("Gemini",env.AI_MODEL||"gemini",trace=>geminiReady?callProvider({url:env.AI_API_URL,key:geminiKey,model:env.AI_MODEL,effort:env.AI_REASONING_EFFORT},msgs,{max_tokens:32,temperature:0,trace},1):`${AI_ERR} provider غیرفعال یا تنظیمات کامل نیست`)+"\\n";
+      }else t+="\\nبرای تست زنده و مستقل هر سه مسیر: /model test";
+      return send(env,chatId,t);
     }
 
     case "/task": {
