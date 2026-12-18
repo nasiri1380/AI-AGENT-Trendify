@@ -977,13 +977,37 @@ async function handleCommand(env, chatId, text, msgId) {
 
 // ==================== توابع کمکی ====================
 
-// Workers AI is primary; Gemini remains the emergency fallback.
+// KayaAI is the preferred text provider; Workers AI and Gemini remain fallbacks.
 const WORKERS_AI_MODEL_DEFAULT = "@cf/qwen/qwen3.8-27b";
+const KAYA_API_URL_DEFAULT = "https://kayaai.ir/api/chat/completions";
+const KAYA_MODEL_DEFAULT = "deepseek/deepseek-v4-flash";
 const FALLBACK_VARS = ["AI_FALLBACK_URL", "AI_FALLBACK_KEY", "AI_FALLBACK_MODEL"];
-// Module-scoped cooldown shared by primary/fallback calls.
+// Module-scoped cooldowns prevent repeatedly calling a provider that just failed.
 let primarySkipUntil = 0;
+let kayaSkipUntil = 0;
 
 async function callAI(env, messages, opts = {}) {
+  const hasImage = messages.some((m) => Array.isArray(m.content) &&
+    m.content.some((part) => part?.type === "image_url" || part?.type === "input_image"));
+  const kayaConfigured = !!env.KAYA_API_KEY;
+
+  // KayaAI DeepSeek is text-first until image support is explicitly verified.
+  // Image requests go directly to the vision-capable Workers AI / Gemini path.
+  if (kayaConfigured && !hasImage && Date.now() >= kayaSkipUntil) {
+    const kaya = await callProvider({
+      url: env.KAYA_API_URL || KAYA_API_URL_DEFAULT,
+      key: env.KAYA_API_KEY,
+      model: env.KAYA_MODEL || KAYA_MODEL_DEFAULT
+    }, messages, opts, 1);
+    if (!isAIError(kaya)) {
+      kayaSkipUntil = 0;
+      if (opts.trace) opts.trace.primary = env.KAYA_MODEL || KAYA_MODEL_DEFAULT;
+      return kaya;
+    }
+    kayaSkipUntil = Date.now() + 180000;
+    console.warn("KAYA_PROVIDER_FAILED; cooling down before retry");
+  }
+
   const workersEnabled = env.AI_PRIMARY_PROVIDER === "workers_ai" &&
     env.AI && typeof env.AI.run === "function";
 
