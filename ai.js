@@ -415,7 +415,7 @@ function buildSystemPrompt(env, persona, memories, skills, services, extra = {})
   let p = (persona || BASE_PERSONA) + "\n" + SELF_KNOWLEDGE;
   p += `\nاکنون: ${nowString(env)}\n`;
   p += "\n## نقش‌های کمکی (همگی با همان مدل اصلی DeepSeek اجرا می‌شوند، نه مدل/ارائه‌دهنده جدا)\n" +
-    "برای کارهای چندبخشی می‌توانی یک یا چند نقش مستقل را صدا بزنی و بعد نتیجه‌ها را خودت ترکیب کنی. نقش‌ها: researcher (تحلیل/شواهد/ابهام‌ها)، developer (طراحی و پیاده‌سازی فنی)، reviewer (نقد، امنیت و تست). از این ابزار فقط وقتی ارزش افزوده دارد استفاده کن؛ کار ساده را مستقیم پاسخ بده.\n";
+    "برای کارهای چندبخشی می‌توانی یک یا چند نقش مستقل را صدا بزنی و بعد نتیجه‌ها را خودت ترکیب کنی. نقش‌ها: researcher (تحلیل/شواهد/ابهام‌ها)، developer (طراحی و پیاده‌سازی فنی)، reviewer (نقد، امنیت و تست)، team (اجرای هم‌زمان هر سه نقش). از این ابزار فقط وقتی ارزش افزوده دارد استفاده کن؛ کار ساده را مستقیم پاسخ بده.\n";
   if (extra.task) {
     p += `\n## کار جاری کاربر (ممکن است ناتمام باشد)\n«${extra.task}»\nاگر کاربر گفت «ادامه بده»، «چی شد» یا چیز مبهمی گفت، منظورش همین کار است؛ بدون پرسیدن دوباره ادامه بده. مراحل انجام‌شده در تاریخچه با برچسب (گزارش داخلی) ثبت شده است.\n`;
   }
@@ -1725,7 +1725,7 @@ async function go(view){
         "<button data-action='backup'>بکاپ فوری</button><button data-action='test'>تست مدل</button></section>";
     }else if(view==="memory"){
       r=await api("memories?q="+encodeURIComponent($("memory-search")?.value||""));
-      html="<section><input id='memory-search' placeholder='جستجو در حافظه'><button data-action='search-memory'>جستجو</button><textarea id='new-memory' placeholder='حافظه جدید'></textarea><input id='new-memory-category' placeholder='دسته‌بندی (پروژه، ترجیح، کار)'><button data-action='add-memory'>افزودن حافظه</button></section><section>"+
+      html="<section><input id='memory-search' placeholder='جستجو در حافظه' value='"+esc($("memory-search")?.value||"")+"'><button data-action='search-memory'>جستجو</button><textarea id='new-memory' placeholder='حافظه جدید'></textarea><input id='new-memory-category' placeholder='دسته‌بندی (پروژه، ترجیح، کار)'><button data-action='add-memory'>افزودن حافظه</button></section><section>"+
         r.items.map(x=>"<div class='item'><textarea class='mem-content'>"+esc(x.content)+"</textarea><input class='mem-category' value='"+esc(x.category||"general")+"' placeholder='دسته‌بندی'><button data-action='edit-memory' data-id='"+x.id+"'>ذخیره ویرایش</button><button data-action='delete-memory' data-id='"+x.id+"'>حذف</button></div>").join("")+"</section>";
     }else if(view==="skills"){
       r=await api("skills");
@@ -1823,7 +1823,10 @@ async function ensureSchema(env) {
     q("CREATE TABLE IF NOT EXISTS automations (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, name TEXT NOT NULL, prompt TEXT NOT NULL, schedule TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, next_run INTEGER NOT NULL, last_run INTEGER, retries INTEGER NOT NULL DEFAULT 0, max_retries INTEGER NOT NULL DEFAULT 3, created_at INTEGER NOT NULL)")
   ]);
   // Backward-compatible migration for databases created before memory categories.
-  await env.DB.prepare("ALTER TABLE memories ADD COLUMN category TEXT NOT NULL DEFAULT 'general'").run().catch(() => {});
+  const memoryColumns = await env.DB.prepare("PRAGMA table_info(memories)").all();
+  if (!(memoryColumns.results || []).some((column) => column.name === "category")) {
+    await env.DB.prepare("ALTER TABLE memories ADD COLUMN category TEXT NOT NULL DEFAULT 'general'").run();
+  }
   schemaReady = true;
 }
 
