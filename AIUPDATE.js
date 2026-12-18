@@ -531,12 +531,24 @@ async function toolWebSearch(env, query) {
   if (env.TAVILY_API_KEY) headers.Authorization = `Bearer ${env.TAVILY_API_KEY}`;
   else headers["X-Tavily-Access-Mode"] = "keyless"; // بدون کلید، با محدودیت
 
-  const res = await fetch("https://api.tavily.com/search", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ query, max_results: 5, search_depth: "basic", include_answer: true })
-  });
-  const text = await res.text();
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort("search timeout"), 9000);
+  let res, text;
+  try {
+    res = await fetch("https://api.tavily.com/search", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ query, max_results: 5, search_depth: "basic", include_answer: true }),
+      signal: ctl.signal
+    });
+    text = await res.text();
+  } catch (e) {
+    return e?.name === "AbortError"
+      ? "جستجوی وب بیش از ۹ ثانیه طول کشید و متوقف شد؛ با عبارت کوتاه‌تر دوباره تلاش کن."
+      : "خطای شبکه در جستجوی وب: " + String(e?.message || e).slice(0, 180);
+  } finally {
+    clearTimeout(timer);
+  }
   let j = null;
   try { j = JSON.parse(text); } catch {}
   if (!res.ok || !j) return `خطای جستجو (HTTP ${res.status}): ${text.slice(0, 300)}`;
