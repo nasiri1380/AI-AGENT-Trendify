@@ -84,7 +84,7 @@
 
 1. **Compute (Workers)** ← **Workers & Pages** ← **Create** ← **Start with Hello World**
 2. یک اسم بده (مثلاً `ai-agent`) و **Deploy** بزن
-3. **Edit code** ← کل کد پیش‌فرض را پاک کن ← محتوای فایل `AIUPDATE.js` را جایگزین کن ← **Deploy**
+3. **Edit code** ← کل کد پیش‌فرض را پاک کن ← محتوای فایل `ai.js` را جایگزین کن ← **Deploy**
 4. آدرس ورکر را کپی کن (مثلاً `https://ai-agent.yourname.workers.dev`). این **`WORKER_URL`** است
 
 ### ۵) وصل کردن دیتابیس به Worker
@@ -434,7 +434,7 @@ npx wrangler secret put TAVILY_API_KEY    # اختیاری
 
 ## آپدیت کردن
 
-1. کد جدید `AIUPDATE.js` را در Edit code جایگزین کن و Deploy بزن
+1. کد جدید `ai.js` را در Edit code جایگزین کن و Deploy بزن
 2. متغیرهای جدید (در صورت وجود) را اضافه کن
 3. جدول‌ها و داده‌ها **دست‌نخورده** می‌مانند
 
