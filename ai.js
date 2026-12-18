@@ -697,7 +697,6 @@ ${skills.results.map((s) => `${s.name}: ${s.instructions}`).join("\n") || "(خا
 }
 
 // ==================== پاکسازی شبانه + گزارش هفتگی ====================
-
 async function nightlyMaintenance(env, scheduledTime) {
   const [memories, skills, lastRaw, mx] = await Promise.all([
     env.DB.prepare("SELECT id, content, created_at FROM memories ORDER BY id").all(),
@@ -989,10 +988,9 @@ let primarySkipUntil = 0;
 const kayaModelSkipUntil = new Map();
 
 function chooseKayaModel(messages) {
-  const userText = messages.filter((m) => m.role === "user").map((m) =>
-    typeof m.content === "string" ? m.content :
-    Array.isArray(m.content) ? m.content.map((p) => p?.text || "").join("\n") : ""
-  ).join("\n").toLowerCase();
+  const lastUser = [...messages].reverse().find((m) => m.role === "user");
+  const userText = (typeof lastUser?.content === "string" ? lastUser.content :
+    Array.isArray(lastUser?.content) ? lastUser.content.map((p) => p?.text || "").join("\n") : "").toLowerCase();
   const coding = /(کد|کدنویس|برنامه.?نویس|دیباگ|باگ|خطا در کد|refactor|debug|code review|typescript|javascript|python|sql|api|worker|cloudflare|معمار|architecture|پیاده.?سازی)/i;
   const gpt = /(استدلال|منطق|تحلیل چندمرحله|برنامه.?ریزی|پلن|مقایسه عمیق|تصمیم.?گیری|دستورالعمل|خروجی ساختاریافته|structured|reasoning|step.?by.?step|بررسی گزینه|ارزیابی)/i;
   if (coding.test(userText)) return "claude";
@@ -1103,7 +1101,7 @@ async function callAI(env, messages, opts = {}) {
   if (!hasFb) return primary;
 
   const textOnly = messages.map((m) => Array.isArray(m.content)
-    ? { ...m, content: m.content.filter((x) => x.type === "text").map((x) => x.text).join("\\n") + "\\n[تصویر حذف شد: مدل پشتیبان تصویر نمی‌فهمد]" }
+    ? { ...m, content: m.content.filter((x) => x.type === "text").map((x) => x.text).join("\n") + "\n[تصویر حذف شد: مدل پشتیبان تصویر نمی‌فهمد]" }
     : m);
   const fb = await callProvider(
     { url: env.AI_FALLBACK_URL, key: env.AI_FALLBACK_KEY, model: env.AI_FALLBACK_MODEL },
@@ -1397,7 +1395,6 @@ async function restoreFromGitHub(env) {
   const personaFile = await ghRead(env, "persona.md");
   const memFile = await ghRead(env, "memories.md");
   const skillFiles = (await ghList(env, "skills")).filter((f) => f.name.endsWith(".md"));
-
   const parsedSkills = [];
   for (const f of skillFiles) {
     const file = await ghRead(env, f.path);
