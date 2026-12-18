@@ -1099,6 +1099,7 @@ ${skills.results.map((s) => `${s.name}: ${s.instructions}`).join("\n")}`;
   await env.DB.prepare("DELETE FROM agent_tasks WHERE created_at < ? AND status <> 'running'").bind(Date.now()-90*86400000).run().catch(()=>{});
   await env.DB.prepare("DELETE FROM improvement_proposals WHERE status IN ('rejected','expired','failed') AND created_at < ?").bind(Date.now()-90*86400000).run().catch(()=>{});
   await env.DB.prepare("DELETE FROM usage_daily WHERE day < date('now','-180 day')").run().catch(()=>{});
+  await env.DB.prepare("DELETE FROM provider_events WHERE ts < ?").bind(Date.now()-180*86400000).run().catch(()=>{});
 
   await backupToGitHub(env).catch((e) => console.error("backup failed", e));
 
@@ -1420,6 +1421,19 @@ async function recordDashboardUsage(env, trace, ok, elapsedMs) {
   }
 }
 
+async function recordProviderEvent(env,provider,model,ok,elapsedMs,result) {
+  try {
+    let errorCode=null;
+    if(!ok){
+      const message=String(result||"");
+      const http=message.match(/HTTP\s+\d{3}/i);
+      errorCode=http?http[0].toUpperCase():/timeout/i.test(message)?"timeout":/network/i.test(message)?"network":/cooling down/i.test(message)?"cooldown":/disabled|missing|unavailable/i.test(message)?"disabled":"provider_error";
+    }
+    await env.DB.prepare("INSERT INTO provider_events(ts,provider,model,ok,latency_ms,error_code) VALUES(?,?,?,?,?,?)")
+      .bind(Date.now(),String(provider).slice(0,80),String(model).slice(0,120),ok?1:0,Math.max(0,Math.min(120000,Math.round(elapsedMs||0))),errorCode).run();
+  } catch(e) { console.warn("provider event write failed",String(e?.message||e).slice(0,120)); }
+}
+
 async function callAI(env, messages, opts = {}) {
   const started = Date.now();
   const trace = opts.trace || {};
@@ -1452,11 +1466,13 @@ async function callAIInner(env, messages, opts = {}) {
       failures.push("DeepSeek در دوره توقف موقت است");
     } else {
       const model = env.KAYA_MODEL || KAYA_MODEL_DEFAULT;
+      const providerStarted=Date.now();
       const result = await callProvider({
         url: env.KAYA_API_URL || KAYA_API_URL_DEFAULT,
         key: deepseekKey,
         model
       }, messages, opts, 1);
+      await recordProviderEvent(env,"KayaAI / DeepSeek",model,!isAIError(result),Date.now()-providerStarted,result);
       if (!isAIError(result)) {
         kayaDeepSeekSkipUntil = 0;
         if (opts.trace) {
@@ -1480,7 +1496,9 @@ async function callAIInner(env, messages, opts = {}) {
     if (Date.now() < primarySkipUntil) {
       workersError = `${AI_ERR} Workers AI temporarily cooling down after a recent provider failure`;
     } else {
+      const providerStarted=Date.now();
       workersError = await callWorkersAI(env, messages, opts);
+      await recordProviderEvent(env,"Workers AI / Qwen",env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,!isAIError(workersError),Date.now()-providerStarted,workersError);
     }
     if (!isAIError(workersError)) {
       primarySkipUntil = 0;
@@ -1505,7 +1523,9 @@ async function callAIInner(env, messages, opts = {}) {
   };
   let geminiError;
   if (geminiCfg.url && geminiCfg.key && geminiCfg.model) {
+    const providerStarted=Date.now();
     geminiError = await callProvider(geminiCfg, messages, opts, 1);
+    await recordProviderEvent(env,"Google Gemini",geminiCfg.model,!isAIError(geminiError),Date.now()-providerStarted,geminiError);
     if (!isAIError(geminiError)) {
       if (opts.trace) {
         opts.trace.primary = geminiCfg.model;
@@ -1951,7 +1971,7 @@ async function go(view){
         r.items.map(x=>"<div class='item' data-max-retries='"+x.max_retries+"'><b class='auto-name'>"+esc(x.name)+"</b> · <span class='auto-schedule'>"+esc(x.schedule)+"</span> · "+(x.enabled?"فعال":"متوقف")+"<br><small>اجرای بعدی: "+new Date(x.next_run).toLocaleString()+" · تلاش مجدد: "+x.retries+"/"+x.max_retries+"</small><p class='auto-prompt'>"+esc(x.prompt)+"</p><button data-action='edit-automation' data-id='"+x.id+"'>ویرایش</button><button data-action='run-automation' data-id='"+x.id+"' "+(!x.enabled?"disabled":"")+">اجرای اکنون</button><button data-action='toggle-automation' data-id='"+x.id+"'>"+(x.enabled?"توقف":"فعال‌سازی")+"</button><button data-action='delete-automation' data-id='"+x.id+"'>حذف</button></div>").join("")+"</section>";
     }else if(view==="usage"){
       r=await api("usage");
-      html="<section><b>۱۴ روز اخیر</b><p>درخواست‌ها: "+r.totals.requests+" · موفق: "+r.totals.ok+" · ناموفق: "+r.totals.fail+"</p><p>توکن ورودی: "+(r.totals.prompt_tokens||0)+" · خروجی: "+(r.totals.completion_tokens||0)+" · مجموع: "+(r.totals.total_tokens||0)+"</p><p>میانگین زمان: "+(r.totals.requests?Math.round(r.totals.ms_total/r.totals.requests):0)+"ms</p></section><section>"+
+      html="<section><b>۱۴ روز اخیر</b><p>درخواست‌ها: "+r.totals.requests+" · موفق: "+r.totals.ok+" · ناموفق: "+r.totals.fail+"</p><p>توکن ورودی: "+(r.totals.prompt_tokens||0)+" · خروجی: "+(r.totals.completion_tokens||0)+" · مجموع: "+(r.totals.total_tokens||0)+"</p><p>میانگین زمان: "+(r.totals.requests?Math.round(r.totals.ms_total/r.totals.requests):0)+"ms</p></section><section><b>عملکرد هر ارائه‌دهنده</b>"+r.providers.map(p=>"<div class='item'><b>"+esc(p.provider)+"</b><br>تلاش: "+p.requests+" · موفق: "+p.ok+" · ناموفق: "+p.fail+"<br><small>میانگین: "+(p.requests?Math.round(p.ms_total/p.requests):0)+"ms · بیشینه: "+p.ms_max+"ms</small></div>").join("")+"</section><section>"+
         r.items.map(x=>"<div class='item'><b>"+esc(x.day)+" · "+esc(x.model)+"</b><br>درخواست: "+x.requests+" · موفق: "+x.ok+" · ناموفق: "+x.fail+"<br>توکن: "+(x.total_tokens||0)+" (ورودی "+(x.prompt_tokens||0)+" / خروجی "+(x.completion_tokens||0)+")<br><small>میانگین: "+(x.requests?Math.round(x.ms_total/x.requests):0)+"ms · بیشینه: "+x.ms_max+"ms</small></div>").join("")+"</section>";    }else if(view==="agents"){
       r=await api("agents");
       html="<section><b>آخرین وظایف تخصصی</b>"+r.tasks.map(x=>"<div class='item'><b>"+esc(x.role)+" · "+esc(x.status)+"</b><br><small>"+new Date(x.created_at).toLocaleString()+" · "+esc(x.model||"")+"</small><p>"+esc(x.task)+"</p><details><summary>نتیجه</summary><p>"+esc(x.result||"")+"</p></details></div>").join("")+"</section><section><b>حافظه مستقل نقش‌ها</b>"+r.memories.map(x=>"<div class='item'><b>"+esc(x.role)+"</b><p>"+esc(x.content.slice(-1200))+"</p></div>").join("")+"</section>";
@@ -2110,7 +2130,7 @@ x=p.match(/^automations\/([a-f0-9]+)\/toggle$/);if(m==="POST"&&x){await env.DB.p
 x=p.match(/^automations\/([a-f0-9]+)\/run$/);if(m==="POST"&&x){const r=await env.DB.prepare("UPDATE automations SET next_run=? WHERE id=? AND enabled=1").bind(Date.now(),x[1]).run();if(!(r.meta?.changes>0))return bad("اتوماسیون پیدا نشد یا متوقف است",404);return dashJSON({ok:true,queued:true})}
 x=p.match(/^automations\/([a-f0-9]+)$/);if(m==="POST"&&x){const name=String(b.name||"").trim().slice(0,80),prompt=String(b.prompt||"").trim().slice(0,3000),schedule=String(b.schedule||"").trim(),maxRetries=Math.max(1,Math.min(10,parseInt(b.max_retries,10)||3));const next=nextAutomationRun(schedule,Date.now()-60000,env.TIMEZONE||"UTC");if(!name||!prompt||!next)return bad("نام، دستور و زمان‌بندی معتبر لازم است");const r=await env.DB.prepare("UPDATE automations SET name=?,prompt=?,schedule=?,next_run=?,max_retries=?,retries=0 WHERE id=?").bind(name,prompt,schedule,next,maxRetries,x[1]).run();if(!(r.meta?.changes>0))return bad("اتوماسیون پیدا نشد",404);return dashJSON({ok:true,next_run:next})}
 x=p.match(/^automations\/([a-f0-9]+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM automations WHERE id=?").bind(x[1]).run();return dashJSON({ok:true})}
-if(m==="GET"&&p==="usage"){const since=new Date(Date.now()-13*86400000).toISOString().slice(0,10);const rows=(await env.DB.prepare("SELECT day,model,requests,ok,fail,ms_total,ms_max,prompt_tokens,completion_tokens,total_tokens FROM usage_daily WHERE day>=? ORDER BY day DESC,requests DESC LIMIT 80").bind(since).all()).results;const totals=rows.reduce((a,x)=>({requests:a.requests+x.requests,ok:a.ok+x.ok,fail:a.fail+x.fail,ms_total:a.ms_total+x.ms_total,prompt_tokens:a.prompt_tokens+x.prompt_tokens,completion_tokens:a.completion_tokens+x.completion_tokens,total_tokens:a.total_tokens+x.total_tokens}),{requests:0,ok:0,fail:0,ms_total:0,prompt_tokens:0,completion_tokens:0,total_tokens:0});return dashJSON({items:rows,totals})}
+if(m==="GET"&&p==="usage"){const since=new Date(Date.now()-13*86400000).toISOString().slice(0,10);const rows=(await env.DB.prepare("SELECT day,model,requests,ok,fail,ms_total,ms_max,prompt_tokens,completion_tokens,total_tokens FROM usage_daily WHERE day>=? ORDER BY day DESC,requests DESC LIMIT 80").bind(since).all()).results;const totals=rows.reduce((a,x)=>({requests:a.requests+x.requests,ok:a.ok+x.ok,fail:a.fail+x.fail,ms_total:a.ms_total+x.ms_total,prompt_tokens:a.prompt_tokens+x.prompt_tokens,completion_tokens:a.completion_tokens+x.completion_tokens,total_tokens:a.total_tokens+x.total_tokens}),{requests:0,ok:0,fail:0,ms_total:0,prompt_tokens:0,completion_tokens:0,total_tokens:0});const providers=(await env.DB.prepare("SELECT provider,COUNT(*) requests,SUM(ok) ok,SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) fail,SUM(latency_ms) ms_total,MAX(latency_ms) ms_max FROM provider_events WHERE ts>=? GROUP BY provider ORDER BY requests DESC").bind(Date.now()-14*86400000).all()).results;return dashJSON({items:rows,totals,providers})}
 if(m==="GET"&&p==="models"){const rows=await env.DB.prepare("SELECT provider,secret_enc,enabled FROM model_settings").all();const map=new Map((rows.results||[]).map(x=>[x.provider,x]));const item=(id,name,role,model,key)=>{const x=map.get(id);return {id,name,role,model,enabled:x?.enabled!==0,keyConfigured:!!(x?.secret_enc||key),keySource:x?.secret_enc?"vault":key?(id==="qwen"?"binding":"environment"):"missing"}};return dashJSON({locked:true,route:["deepseek","qwen","gemini"],items:[item("deepseek","DeepSeek / KayaAI","اصلی",env.KAYA_MODEL||KAYA_MODEL_DEFAULT,env.KAYA_API_KEY),item("qwen","Workers AI / Qwen","پشتیبان اول",env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,!!env.AI),item("gemini","Google Gemini","پشتیبان دوم",env.AI_MODEL||"gemini",env.AI_API_KEY)]})}
 x=p.match(/^models\/(deepseek|qwen|gemini)$/);if(m==="POST"&&x){const provider=x[1],key=typeof b.key==="string"?b.key.trim():"",enabled=b.enabled===undefined?1:(b.enabled?1:0);if(key.length>4096)return bad("کلید بیش از حد طولانی است");if(key&&provider==="qwen")return bad("Qwen از binding داخلی Workers AI استفاده می‌کند و کلید جداگانه ندارد");if(key&&!env.VAULT_KEY)return bad("VAULT_KEY برای رمزنگاری کلید لازم است",503);const current=await env.DB.prepare("SELECT secret_enc FROM model_settings WHERE provider=?").bind(provider).first();let secret=current?.secret_enc||null;if(b.clear_key===true)secret=null;else if(key)secret=await encryptSecret(env,key);await env.DB.prepare("INSERT INTO model_settings(provider,secret_enc,enabled,updated_at) VALUES(?,?,?,?) ON CONFLICT(provider) DO UPDATE SET secret_enc=excluded.secret_enc,enabled=excluded.enabled,updated_at=excluded.updated_at").bind(provider,secret,enabled,Date.now()).run();await audit(env,"model","POST","model_settings/"+provider,200,true);return dashJSON({ok:true,provider,enabled,keyOverrideConfigured:!!secret})}
 x=p.match(/^models\/(deepseek|qwen|gemini)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM model_settings WHERE provider=?").bind(x[1]).run();await audit(env,"model","DELETE","model_settings/"+x[1],200,true);return dashJSON({ok:true,provider:x[1],note:"تنظیمات رمزنگاری‌شده حذف شد؛ تنظیمات محیطی در صورت وجود دوباره اعمال می‌شوند."})}
@@ -2134,6 +2154,8 @@ async function ensureSchema(env) {
     q("CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, chat_id TEXT, kind TEXT, payload TEXT, created_at INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, service TEXT, method TEXT, url TEXT, status INTEGER, approved INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS usage_daily (day TEXT, model TEXT, requests INTEGER NOT NULL DEFAULT 0, ok INTEGER NOT NULL DEFAULT 0, fail INTEGER NOT NULL DEFAULT 0, ms_total INTEGER NOT NULL DEFAULT 0, ms_max INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, model))"),
+    q("CREATE TABLE IF NOT EXISTS provider_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, ok INTEGER NOT NULL, latency_ms INTEGER NOT NULL, error_code TEXT)"),
+    q("CREATE INDEX IF NOT EXISTS idx_provider_events_ts ON provider_events(ts)"),
     q("CREATE TABLE IF NOT EXISTS automations (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, name TEXT NOT NULL, prompt TEXT NOT NULL, schedule TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, next_run INTEGER NOT NULL, last_run INTEGER, retries INTEGER NOT NULL DEFAULT 0, max_retries INTEGER NOT NULL DEFAULT 3, created_at INTEGER NOT NULL)"),
     q("CREATE TABLE IF NOT EXISTS agent_tasks (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL, role TEXT NOT NULL, task TEXT NOT NULL, status TEXT NOT NULL, result TEXT, model TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"),
     q("CREATE INDEX IF NOT EXISTS idx_agent_tasks_created ON agent_tasks(created_at)"),
