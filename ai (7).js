@@ -1686,7 +1686,13 @@ async function restoreFromGitHub(env) {
       const active=String(data.active||"");
       stmts.push(env.DB.prepare("INSERT INTO settings(key,value) VALUES('persona_profiles',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify(profiles)));
       stmts.push(env.DB.prepare("INSERT INTO settings(key,value) VALUES('persona_active',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(active));
-      if(active&&profiles[active])stmts.push(env.DB.prepare("INSERT INTO settings(key,value) VALUES('persona',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(String(profiles[active])));
+      if(active&&profiles[active]){
+        stmts.push(env.DB.prepare("INSERT INTO settings(key,value) VALUES('persona',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(String(profiles[active])));
+        result.persona=true;
+      }else if(personaFile&&personaFile.text.trim()&&personaFile.text.trim()!==BASE_PERSONA){
+        stmts.push(env.DB.prepare("INSERT INTO settings(key,value) VALUES('persona',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(personaFile.text.trim()));
+        result.persona=true;
+      }
       result.personaProfiles=Object.keys(profiles).length;
     }catch{}
   }else if(personaFile&&personaFile.text.trim()&&personaFile.text.trim()!==BASE_PERSONA){
