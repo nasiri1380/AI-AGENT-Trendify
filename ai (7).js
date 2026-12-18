@@ -746,10 +746,10 @@ function prepareRun(env, t) {
 }
 
 async function requestCodeApproval(env, chatId, rc) {
-  await send(env, chatId, "🧪 کدی که قرار است در محیط اجرای جداگانه اجرا شود:\n\n" + rc.code);
+  await send(env, chatId, "🧪 کدی که قرار است در فرایند اجرای محدود اجرا شود:\n\n" + rc.code);
   const id = await createPending(env, chatId, "code", rc);
   await saveMessage(env, chatId, "assistant", "(منتظر تأیید کاربر برای اجرای کد)\n" + LEARN_MARK + " {}");
-  return { text: "🔐 اجرای کد متوقف است تا تأیید کنی. زبان: " + rc.language + " · حداکثر زمان: " + rc.timeout + " ثانیه. فقط پس از بررسی کد، تأیید کن.", markup: buttons(id, "▶️ تأیید و اجرا", "❌ رد") };
+  return { text: "🔐 اجرا با UID غیرروت، محدودیت seccomp و بدون شبکه انجام می‌شود؛ ایزوله‌سازی کامل فایل‌سیستم تضمین نشده است. فقط کد مورد اعتماد را تأیید کن.\nاجرای کد متوقف است تا تأیید کنی. زبان: " + rc.language + " · حداکثر زمان: " + rc.timeout + " ثانیه. فقط پس از بررسی کد، تأیید کن.", markup: buttons(id, "▶️ تأیید و اجرا", "❌ رد") };
 }
 
 async function wakeExecutor(env) {
