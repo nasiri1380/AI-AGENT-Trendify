@@ -639,10 +639,13 @@ async function toolBrowserSession(env, chatId, t, d, account, cred, secret) {
 }
 
 async function toolBrowse(env, chatId, t) {
-  let url;
-  try { url = new URL(String(t.url || "")); } catch { return "آدرس مرورگر نامعتبر است."; }
-  if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) return "فقط URL عمومی http/https بدون اطلاعات ورود مجاز است.";
-  if (isPrivateBrowserHost(url.hostname)) return "دسترسی مرورگر به آدرس داخلی یا محلی مجاز نیست.";
+  const browserAction=String(t.action||"markdown").toLowerCase();
+  let url=null;
+  if(!["snapshot","click","fill","select","close"].includes(browserAction)){
+    try { url = new URL(String(t.url || "")); } catch { return "آدرس مرورگر نامعتبر است."; }
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) return "فقط URL عمومی http/https بدون اطلاعات ورود مجاز است.";
+    if (isPrivateBrowserHost(url.hostname)) return "دسترسی مرورگر به آدرس داخلی یا محلی مجاز نیست.";
+  }
   const service = String(env.BROWSER_SERVICE || "cloudflare").toLowerCase();
   const cred = await getCredential(env, service);
   if (!cred) return `مرورگر فعال نیست؛ سرویس «${service}» را با مجوز Browser Rendering: Edit متصل کن.`;
