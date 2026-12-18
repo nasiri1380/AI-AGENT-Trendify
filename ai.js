@@ -638,8 +638,17 @@ async function toolBrowse(env, chatId, t) {
 }
 
 
+function executorBase(env) {
+  try {
+    const u = new URL(String(env.EXEC_URL || ""));
+    if (u.protocol !== "https:" || u.username || u.password || isPrivateBrowserHost(u.hostname)) return "";
+    const path = u.pathname.endsWith("/") ? u.pathname.slice(0, -1) : u.pathname;
+    return u.origin + path;
+  } catch { return ""; }
+}
+
 function prepareRun(env, t) {
-  if (!env.EXEC_URL || !env.EXEC_TOKEN) return { error: "سرور اجرای کد فعال نیست؛ EXEC_URL و EXEC_TOKEN باید تنظیم شوند." };
+  if (!executorBase(env) || !env.EXEC_TOKEN || String(env.EXEC_TOKEN).length < 16) return { error: "سرور اجرای کد فعال نیست یا EXEC_URL/EXEC_TOKEN معتبر نیست." };
   const languages = { python: "python", py: "python", node: "node", js: "node", javascript: "node", bash: "bash", sh: "bash", shell: "bash" };
   const language = languages[String(t.language || "python").toLowerCase()];
   if (!language) return { error: "زبان باید python، node یا bash باشد." };
@@ -659,7 +668,8 @@ async function requestCodeApproval(env, chatId, rc) {
 }
 
 async function wakeExecutor(env) {
-  const base = String(env.EXEC_URL).replace(/\/+$/, "");
+  const base = executorBase(env);
+  if (!base) return { ok: false, error: "EXEC_URL باید یک آدرس عمومی HTTPS باشد." };
   try {
     const response = await fetch(base + "/health", { signal: AbortSignal.timeout(10000) });
     const data = await response.json().catch(() => null);
@@ -669,7 +679,8 @@ async function wakeExecutor(env) {
 }
 
 async function runOnExecutor(env, chatId, rc, approved) {
-  const base = String(env.EXEC_URL).replace(/\/+$/, "");
+  const base = executorBase(env);
+  if (!base) return "EXEC_URL باید یک آدرس عمومی HTTPS باشد.";
   const health = await wakeExecutor(env);
   if (!health.ok) return health.error;
   const controller = new AbortController();
@@ -1767,7 +1778,7 @@ $("view").addEventListener("click",event=>{const button=event.target.closest("bu
   }});
 }
 async function dashboardApi(req,env,url){try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await req.text()}catch{return dashJSON({error:"بدنه نامعتبر"},400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
-if(m==="GET"&&p==="state"){const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:env.KAYA_MODEL||env.AI_MODEL||"DeepSeek",provider:env.KAYA_API_KEY?"KayaAI / DeepSeek":"تنظیم‌نشده",fallbacks:[env.AI_FALLBACK_MODEL,env.AI_MODEL].filter(Boolean).join(" ← ")||"پیکربندی Worker",features:{"DeepSeek":!!env.KAYA_API_KEY,"Workers AI پشتیبان":!!env.AI,"Gemini پشتیبان":!!env.AI_API_KEY,"بینایی":!!env.AI_VISION,"جستجوی وب":true,"بکاپ GitHub":!!(env.GITHUB_TOKEN&&env.GITHUB_REPO),"رمزنگاری سرویس‌ها":!!env.VAULT_KEY,"مرورگر Cloudflare":!!(await getCredential(env,env.BROWSER_SERVICE||"cloudflare")),"اجرای کد ایزوله":!!(env.EXEC_URL&&env.EXEC_TOKEN),"نقش‌های کمکی DeepSeek":true,"اتوماسیون شبانه و گزارش هفتگی":true}})}
+if(m==="GET"&&p==="state"){const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:env.KAYA_MODEL||env.AI_MODEL||"DeepSeek",provider:env.KAYA_API_KEY?"KayaAI / DeepSeek":"تنظیم‌نشده",fallbacks:[env.AI_FALLBACK_MODEL,env.AI_MODEL].filter(Boolean).join(" ← ")||"پیکربندی Worker",features:{"DeepSeek":!!env.KAYA_API_KEY,"Workers AI پشتیبان":!!env.AI,"Gemini پشتیبان":!!env.AI_API_KEY,"بینایی":!!env.AI_VISION,"جستجوی وب":true,"بکاپ GitHub":!!(env.GITHUB_TOKEN&&env.GITHUB_REPO),"رمزنگاری سرویس‌ها":!!env.VAULT_KEY,"مرورگر Cloudflare":!!(await getCredential(env,env.BROWSER_SERVICE||"cloudflare")),"Executor جداگانه":!!(executorBase(env)&&String(env.EXEC_TOKEN||"").length>=16),"نقش‌های کمکی DeepSeek":true,"اتوماسیون شبانه و گزارش هفتگی":true}})}
 if(m==="GET"&&p==="memories")return dashJSON({items:(await env.DB.prepare("SELECT id,content FROM memories ORDER BY id DESC LIMIT 200").all()).results});if(m==="POST"&&p==="memories"){const v=String(b.content||"").trim().slice(0,300);if(!v)return bad("متن خالی است");await env.DB.prepare("INSERT OR IGNORE INTO memories(content,created_at) VALUES(?,?)").bind(v,Date.now()).run();return dashJSON({ok:true})}let x=p.match(/^memories\/(\d+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM memories WHERE id=?").bind(+x[1]).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="skills")return dashJSON({items:(await env.DB.prepare("SELECT name,instructions FROM skills ORDER BY name").all()).results});if(m==="POST"&&p==="skills"){const n=String(b.name||"").trim().slice(0,60),v=String(b.instructions||"").trim().slice(0,1200);if(!n||!v)return bad("نام و دستورالعمل لازم است");await env.DB.prepare("INSERT INTO skills(name,instructions,updated_at) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET instructions=excluded.instructions,updated_at=excluded.updated_at").bind(n,v,Date.now()).run();return dashJSON({ok:true})}x=p.match(/^skills\/(.+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM skills WHERE name=?").bind(decodeURIComponent(x[1])).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="services")return dashJSON({items:(await env.DB.prepare("SELECT name,base_url FROM credentials ORDER BY name").all()).results});if(m==="POST"&&p==="services"){if(!env.VAULT_KEY)return bad("VAULT_KEY تنظیم نشده");const n=String(b.name||"").toLowerCase(),t=String(b.token||"");if(!/^[a-z0-9_-]{2,30}$/.test(n)||t.length<6)return bad("نام یا توکن نامعتبر");let z;try{z=new URL(String(b.base||""))}catch{return bad("آدرس نامعتبر")}if(z.protocol!=="https:"||z.username||z.password)return bad("فقط HTTPS مجاز است");const enc=await encryptSecret(env,t);await env.DB.prepare("INSERT INTO credentials(name,base_url,header,prefix,secret_enc,created_at) VALUES(?,?,\'Authorization\',\'Bearer \',?,?) ON CONFLICT(name) DO UPDATE SET base_url=excluded.base_url,secret_enc=excluded.secret_enc").bind(n,(z.origin+z.pathname).replace(/\/$/,""),enc,Date.now()).run();return dashJSON({ok:true})}x=p.match(/^services\/([^/]+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM credentials WHERE name=?").bind(decodeURIComponent(x[1])).run();return dashJSON({ok:true})}
