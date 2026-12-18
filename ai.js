@@ -2293,8 +2293,8 @@ async function handleCallback(env, cq) {
   }
   await env.DB.prepare("DELETE FROM pending WHERE id = ?").bind(id).run(); // جلوگیری از اجرای دوباره
 
-  if (act !== "ap") return send(env, chatId, "لغو شد ❌");
   const payload = JSON.parse(row.payload);
+  if (act !== "ap" && row.kind !== "improvement") return send(env, chatId, "لغو شد ❌");
 
   if (row.kind === "improvement") {
     const proposal=await env.DB.prepare("SELECT * FROM improvement_proposals WHERE id=?").bind(payload.proposalId).first();
