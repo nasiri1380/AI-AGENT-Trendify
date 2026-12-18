@@ -2221,6 +2221,11 @@ async function requestImprovementApproval(env, chatId, tool) {
   const testPlan=String(tool.test_plan||"").trim().slice(0,1600);
   const files=Array.isArray(tool.files)?tool.files.slice(0,5):[];
   if(!title||!summary||!testPlan||!files.length)return {text:"پیشنهاد ناقص است؛ عنوان، شرح، برنامه آزمون و حداقل یک فایل لازم است.",markup:null};
+  const mirrorPaths=["ai.js","AIUPDATE.js","ai (7).js"];
+  if(files.some(file=>mirrorPaths.includes(String(file?.path||"")))){
+    const chosen=files.filter(file=>mirrorPaths.includes(String(file?.path||"")));
+    if(chosen.length!==3||new Set(chosen.map(file=>JSON.stringify(file.edits))).size!==1)return {text:"برای حفظ همگامی، هر سه فایل ai.js، AIUPDATE.js و ai (7).js را با ویرایش‌های یکسان در یک پیشنهاد قرار بده.",markup:null};
+  }
   let editsTotal=0;
   for(const file of files){
     const path=String(file?.path||"");
