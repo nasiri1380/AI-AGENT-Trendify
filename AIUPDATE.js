@@ -106,11 +106,13 @@ export default {
       if (cq && String(cq.from?.id) !== String(env.OWNER_ID)) return new Response("OK");
       notifyChat = chatId;
 
-      // جلوگیری از پردازش تکراری (تلگرام اگر دیر جواب بگیرد دوباره می‌فرستد)
+      // Deduplicate each Telegram update atomically; a global high-water mark can drop
+      // concurrent/out-of-order updates, and must not advance before processing succeeds.
       if (typeof payload.update_id === "number") {
-        const last = parseInt((await getSetting(env, "last_update_id")) || "0", 10);
-        if (payload.update_id <= last) return new Response("OK");
-        await setSetting(env, "last_update_id", String(payload.update_id));
+        const claim = await env.DB.prepare(
+          "INSERT OR IGNORE INTO processed_updates (update_id, created_at) VALUES (?, ?)"
+        ).bind(payload.update_id, Date.now()).run();
+        if ((claim.meta?.changes || 0) === 0) return new Response("OK");
       }
 
       if (cq) {
@@ -177,13 +179,14 @@ export default {
 
 // اگر نوبت قبلی وسط کار قطع شده باشد (مثلاً محدودیت CPU/زمان)، نوبت بعدی آن را می‌فهمد
 async function agentTurn(env, chatId, userText, opts = {}) {
-  const prevStart = parseInt((await getSetting(env, "turn_started")) || "0", 10);
+  const turnKey = "turn_started:" + String(chatId);
+  const prevStart = parseInt((await getSetting(env, turnKey)) || "0", 10);
   const died = prevStart > 0 && Date.now() - prevStart > 90000;
-  await setSetting(env, "turn_started", String(Date.now()));
+  await setSetting(env, turnKey, String(Date.now()));
   try {
     return await agentTurnInner(env, chatId, userText, died, opts.image || null, opts.file || null);
   } finally {
-    await setSetting(env, "turn_started", "0").catch(() => {});
+    await setSetting(env, turnKey, "0").catch(() => {});
   }
 }
 
@@ -1003,21 +1006,36 @@ async function callProvider(cfg, messages, opts, attempts) {
         max_tokens: opts.max_tokens ?? 1500
       };
       if (cfg.effort) body.reasoning_effort = cfg.effort;
-      const res = await fetch(cfg.url, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json" },
-        body: JSON.stringify(body)
-      });
-      const text = await res.text();
+      if (!cfg.url || !cfg.key || !cfg.model) {
+        last = "configuration: AI endpoint, key, or model is missing";
+        break;
+      }
+      const ctl = new AbortController();
+      const timeoutMs = Math.max(5000, Math.min(18000, Number(opts.timeout_ms) || 14000));
+      const timer = setTimeout(() => ctl.abort("provider timeout"), timeoutMs);
+      let res, text;
+      try {
+        res = await fetch(cfg.url, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: ctl.signal
+        });
+        text = await res.text();
+      } finally {
+        clearTimeout(timer);
+      }
       let data = null;
       try { data = JSON.parse(text); } catch {}
       const content = data?.choices?.[0]?.message?.content;
       if (res.ok && content && content.trim()) return content;
       last = `HTTP ${res.status}: ${text.slice(0, 400)}${res.ok && !content ? " (پاسخ خالی)" : ""}`;
     } catch (e) {
-      last = "network: " + e.message;
+      last = e?.name === "AbortError" || String(e?.message || "").includes("timeout")
+        ? "timeout: model provider exceeded request deadline"
+        : "network: " + (e?.message || String(e));
     }
-    if (attempt < attempts - 1) await new Promise((r) => setTimeout(r, 2500));
+    if (attempt < attempts - 1) await new Promise((r) => setTimeout(r, 700));
   }
   console.error("AI_ERROR", last);
   return `${AI_ERR} ${last}`;
@@ -1050,6 +1068,12 @@ async function saveMessage(env, chatId, role, content) {
   await env.DB.prepare(
     "INSERT INTO messages (chat_id, role, content, created_at) VALUES (?, ?, ?, ?)"
   ).bind(chatId, role, content, Date.now()).run();
+  // Keep the conversation bounded without a full-table delete on every message.
+  if (role === "assistant") {
+    await env.DB.prepare(
+      "DELETE FROM messages WHERE chat_id = ? AND id NOT IN (SELECT id FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?)"
+    ).bind(chatId, chatId, KEEP_MESSAGES).run();
+  }
 }
 
 async function typing(env, chatId) {
@@ -1234,6 +1258,8 @@ async function ensureSchema(env) {
     q("CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT UNIQUE, created_at INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS skills (name TEXT PRIMARY KEY, instructions TEXT, updated_at INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"),
+    q("CREATE TABLE IF NOT EXISTS processed_updates (update_id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL)"),
+    q("CREATE INDEX IF NOT EXISTS idx_processed_updates_created_at ON processed_updates(created_at)"),
     q("CREATE TABLE IF NOT EXISTS credentials (name TEXT PRIMARY KEY, base_url TEXT, header TEXT, prefix TEXT, secret_enc TEXT, created_at INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, chat_id TEXT, kind TEXT, payload TEXT, created_at INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, service TEXT, method TEXT, url TEXT, status INTEGER, approved INTEGER)")
