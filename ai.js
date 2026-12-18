@@ -2016,15 +2016,24 @@ function automationLocalParts(date, timezone) {
 
 function automationLocalToUtc(y,m,d,h,min,timezone) {
   const target=Date.UTC(y,m-1,d,h,min,0);
-  let guess=target;
-  for(let i=0;i<4;i++){
-    const p=automationLocalParts(new Date(guess),timezone);
-    const represented=Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute,0);
-    const delta=target-represented;
-    if(!delta)break;
-    guess+=delta;
+  const offsets=new Set();
+  for(const hours of [-36,-24,-12,0,12,24,36]){
+    const instant=target+hours*3600000;
+    const p=automationLocalParts(new Date(instant),timezone);
+    offsets.add(Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute,0)-instant);
   }
-  return guess;
+  const candidates=[...offsets].map(offset=>target-offset).sort((a,b)=>a-b);
+  const exact=candidates.filter(ts=>{
+    const p=automationLocalParts(new Date(ts),timezone);
+    return p.year===y&&p.month===m&&p.day===d&&p.hour===h&&p.minute===min;
+  });
+  if(exact.length)return exact[0]; // ambiguous fall-back hour: choose the earlier occurrence
+  const after=candidates.map(ts=>{
+    const p=automationLocalParts(new Date(ts),timezone);
+    return {ts,local:Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute,0)};
+  }).filter(x=>x.local>target).sort((a,b)=>a.local-b.local||a.ts-b.ts);
+  if(after.length)return after[0].ts; // nonexistent spring-forward time: move forward to the first representable candidate
+  return candidates[0]||target;
 }
 
 function nextAutomationRun(schedule,from=Date.now(),timezone="UTC") {
