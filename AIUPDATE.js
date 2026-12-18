@@ -1157,7 +1157,7 @@ async function requestRollbackApproval(env,chatId) {
     const ctx=await getCloudflareContext(env);
     const path="/accounts/"+ctx.account+"/workers/scripts/ai-agent/deployments";
     const response=await cfFetch(env,ctx.d,path);
-    if(response.status<200||response.status>=300)throw new Error("خواندن تاریخچه انتشار ناموفق بود (HTTP "+response.status+").");
+    if(response.status===403)throw new Error("توکن Cloudflare ذخیره‌شده برای این عملیات به مجوزهای Workers Scripts: Read و Workers Scripts: Edit نیاز دارد.");if(response.status<200||response.status>=300)throw new Error("خواندن تاریخچه انتشار ناموفق بود (HTTP "+response.status+").");
     const data=JSON.parse(response.text),deployments=Array.isArray(data.result?.deployments)?data.result.deployments:[];
     deployments.sort((a,b)=>Date.parse(b.created_on)-Date.parse(a.created_on));
     if(deployments.length<2)return send(env,chatId,"نسخه قبلی برای بازگردانی پیدا نشد.");
@@ -2469,7 +2469,7 @@ async function handleCallback(env, cq) {
       const response=await cfFetch(env,ctx.d,path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({strategy:"percentage",versions:[{version_id:payload.versionId,percentage:100}],annotations:{"workers/message":"Owner-approved rollback to previous version"}})});
       let data={};try{data=JSON.parse(response.text)}catch{}
       await audit(env,"cloudflare","POST","cloudflare:worker/ai-agent/rollback",response.status,true).catch(()=>{});
-      if(response.status<200||response.status>=300||data.success===false)throw new Error(String(data.errors?.[0]?.message||response.text||("HTTP "+response.status)).slice(0,350));
+      if(response.status===403)throw new Error("توکن Cloudflare مجوز Workers Scripts: Edit ندارد؛ مجوز را اضافه و اتصال Cloudflare را به‌روزرسانی کن.");if(response.status<200||response.status>=300||data.success===false)throw new Error(String(data.errors?.[0]?.message||response.text||("HTTP "+response.status)).slice(0,350));
       return send(env,chatId,"بازگردانی با موفقیت ثبت شد ✅\nWorker ai-agent اکنون به نسخه قبلی هدایت می‌شود.");
     }catch(e){return send(env,chatId,"بازگردانی ناموفق بود: "+String(e?.message||e).slice(0,450));}
   }
