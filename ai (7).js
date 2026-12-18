@@ -1288,7 +1288,7 @@ async function handleCommand(env, chatId, text, msgId) {
     case "/restore": {
       const r = await restoreFromGitHub(env).catch((e) => e.message);
       return send(env, chatId, typeof r === "object"
-        ? `بازگردانی شد ✅ (${r.skills} اسکیل، ${r.memories} حافظه${r.persona ? "، شخصیت" : ""})`
+        ? `بازگردانی شد ✅ (${r.skills} اسکیل، ${r.memories} حافظه، ${r.agentMemories||0} حافظه تخصصی، ${r.automations||0} اتوماسیون${r.persona ? "، شخصیت" : ""})`
         : "خطا در بازگردانی: " + r);
     }
 
@@ -1803,12 +1803,14 @@ async function ghDelete(env, path, sha) {
 
 async function backupToGitHub(env) {
   if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return false;
-  const [memories, skills, persona, profilesRaw, activePersona] = await Promise.all([
+  const [memories, skills, persona, profilesRaw, activePersona, agentMemories, automations] = await Promise.all([
     env.DB.prepare("SELECT content,category FROM memories ORDER BY id").all(),
     env.DB.prepare("SELECT name,instructions,enabled FROM skills ORDER BY name").all(),
     getSetting(env, "persona"),
     getSetting(env, "persona_profiles"),
-    getSetting(env, "persona_active")
+    getSetting(env, "persona_active"),
+    env.DB.prepare("SELECT role,content,updated_at FROM agent_memories ORDER BY role").all(),
+    env.DB.prepare("SELECT name,prompt,schedule,enabled,max_retries FROM automations ORDER BY created_at").all()
   ]);
   let profiles = {};
   try { profiles = JSON.parse(profilesRaw || "{}") || {}; } catch {}
@@ -1817,7 +1819,9 @@ async function backupToGitHub(env) {
     "memories.md": memories.results.map((m) => "- " + m.content).join("\n") + "\n",
     "memories.json": JSON.stringify(memories.results, null, 2),
     "skills.json": JSON.stringify(skills.results, null, 2),
-    "personas.json": JSON.stringify({ profiles, active: activePersona || "" }, null, 2)
+    "personas.json": JSON.stringify({ profiles, active: activePersona || "" }, null, 2),
+    "agent_memories.json": JSON.stringify(agentMemories.results, null, 2),
+    "automations.json": JSON.stringify(automations.results, null, 2)
   };
   for (const x of skills.results) files[`skills/${slug(x.name)}.md`] = `# ${x.name}\n\n${x.instructions}\n`;
   for (const [path, content] of Object.entries(files)) await ghWrite(env, path, content);
@@ -1830,10 +1834,11 @@ async function backupToGitHub(env) {
 async function restoreFromGitHub(env) {
   if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) throw new Error("GITHUB_TOKEN یا GITHUB_REPO تنظیم نشده");
   const now = Date.now(), stmts = [];
-  const result = { skills: 0, memories: 0, persona: false, personaProfiles: 0 };
-  const [personaFile, memFile, memoriesJson, skillsJson, personasJson] = await Promise.all([
+  const result = { skills: 0, memories: 0, persona: false, personaProfiles: 0, agentMemories: 0, automations: 0 };
+  const [personaFile, memFile, memoriesJson, skillsJson, personasJson, agentMemoriesJson, automationsJson] = await Promise.all([
     ghRead(env, "persona.md"), ghRead(env, "memories.md"), ghRead(env, "memories.json"),
-    ghRead(env, "skills.json"), ghRead(env, "personas.json")
+    ghRead(env, "skills.json"), ghRead(env, "personas.json"), ghRead(env, "agent_memories.json"),
+    ghRead(env, "automations.json")
   ]);
   const skillFiles = (await ghList(env, "skills")).filter((f) => f.name.endsWith(".md"));
   let parsedSkills = [];
@@ -1881,6 +1886,36 @@ async function restoreFromGitHub(env) {
   }else if(personaFile&&personaFile.text.trim()&&personaFile.text.trim()!==BASE_PERSONA){
     stmts.push(env.DB.prepare("INSERT INTO settings(key,value) VALUES('persona',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(personaFile.text.trim()));
     result.persona=true;
+  }
+  if(agentMemoriesJson){
+    try{
+      const data=JSON.parse(agentMemoriesJson.text);
+      if(Array.isArray(data)){
+        stmts.push(env.DB.prepare("DELETE FROM agent_memories"));
+        for(const item of data){
+          const role=String(item?.role||"");
+          const content=String(item?.content||"").slice(-5000);
+          if(["researcher","developer","reviewer"].includes(role)&&content)stmts.push(env.DB.prepare("INSERT INTO agent_memories(role,content,updated_at) VALUES(?,?,?)").bind(role,content,now));
+        }
+        result.agentMemories=data.filter(x=>x&&["researcher","developer","reviewer"].includes(String(x.role))&&String(x.content||"").trim()).length;
+      }
+    }catch{}
+  }
+  if(automationsJson){
+    try{
+      const data=JSON.parse(automationsJson.text);
+      if(Array.isArray(data)){
+        stmts.push(env.DB.prepare("DELETE FROM automations"));
+        for(const item of data.slice(0,50)){
+          const name=String(item?.name||"").trim().slice(0,80),prompt=String(item?.prompt||"").trim().slice(0,3000),schedule=String(item?.schedule||"").trim();
+          const next=nextAutomationRun(schedule,now,env.TIMEZONE||"UTC");
+          if(!name||!prompt||!next)continue;
+          const id=crypto.randomUUID().replace(/-/g,"").slice(0,12),enabled=item.enabled===0?0:1,maxRetries=Math.max(1,Math.min(10,parseInt(item.max_retries,10)||3));
+          stmts.push(env.DB.prepare("INSERT INTO automations(id,chat_id,name,prompt,schedule,enabled,next_run,retries,max_retries,created_at) VALUES(?,?,?,?,?,?,?,0,?,?)").bind(id,String(env.OWNER_ID),name,prompt,schedule,enabled,next,maxRetries,now));
+          result.automations++;
+        }
+      }
+    }catch{}
   }
   if(stmts.length)await env.DB.batch(stmts);
   return result;
