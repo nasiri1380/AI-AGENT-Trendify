@@ -980,6 +980,8 @@ async function handleCommand(env, chatId, text, msgId) {
 // Workers AI is primary; Gemini remains the emergency fallback.
 const WORKERS_AI_MODEL_DEFAULT = "@cf/qwen/qwen3.8-27b";
 const FALLBACK_VARS = ["AI_FALLBACK_URL", "AI_FALLBACK_KEY", "AI_FALLBACK_MODEL"];
+// Module-scoped cooldown shared by primary/fallback calls.
+let primarySkipUntil = 0;
 
 async function callAI(env, messages, opts = {}) {
   const workersEnabled = env.AI_PRIMARY_PROVIDER === "workers_ai" &&
