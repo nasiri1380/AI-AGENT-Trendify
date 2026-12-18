@@ -381,9 +381,19 @@ async function agentTurnInner(env, chatId, userText, died, image, file) {
   await setSetting(env, "last_reflection", debug);
   await saveMessage(env, chatId, "assistant", `${finalReply}\n${LEARN_MARK} ${learnRaw.trim() || "{}"}`);
 
+  const modelNames = {
+    "deepseek/deepseek-v4-flash": "DeepSeek V4 Flash",
+    "anthropic/claude-opus-latest": "Claude Opus (آزمایشی)",
+    "openai/gpt-astra-latest": "GPT Astra (آزمایشی)",
+    "gemini-3.5-flash": "Gemini 3.5 Flash",
+    "@cf/qwen/qwen3.8-27b": "Qwen 3.8 27B"
+  };
+  const usedModel = trace.primary || trace.fallback;
+  const modelLabel = usedModel ? (modelNames[usedModel] || usedModel) : "";
   let out = (died ? "ℹ️ دفعه‌ی قبل کار وسط راه قطع شده بود (محدودیت زمان یا منابع ورکر). ادامه می‌دهم.\n\n" : "") +
-    (trace.fallback ? `↩️ (مدل اصلی در دسترس نبود؛ پاسخ از مدل پشتیبان: ${trace.fallback})\n\n` : "") +
-    finalReply + proposal;
+    (modelLabel ? `🤖 مدل پاسخ‌گو: ${modelLabel}\n` : "") +
+    (trace.fallback ? `↩️ (مدل انتخاب‌شده در دسترس نبود؛ پاسخ از مدل پشتیبان: ${trace.fallback})\n` : "") +
+    "\n" + finalReply + proposal;
   if (applied.summary.length && showLearn !== "0") out += `\n\n🧠 ${applied.summary.join(" · ")}`;
   return { text: out, markup };
 }
