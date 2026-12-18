@@ -1450,8 +1450,113 @@ const dashJSON=(v,s=200)=>new Response(JSON.stringify(v),{status:s,headers:{"Con
 async function dashSign(k,m){const x=await crypto.subtle.importKey("raw",k,{name:"HMAC",hash:"SHA-256"},false,["sign"]);return new Uint8Array(await crypto.subtle.sign("HMAC",x,new TextEncoder().encode(m)))}
 const dashHex=a=>Array.from(a,x=>x.toString(16).padStart(2,"0")).join("");
 async function dashAuth(env,raw){if(!raw||raw.length>4096)return null;const p=new URLSearchParams(raw),h=p.get("hash");if(!h)return null;p.delete("hash");const data=[...p.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(x=>x[0]+"="+x[1]).join("\n");const k=await dashSign(new TextEncoder().encode("WebAppData"),String(env.TELEGRAM_TOKEN||""));const sig=dashHex(await dashSign(k,data));if(sig.length!==h.length)return null;let z=0;for(let i=0;i<sig.length;i++)z|=sig.charCodeAt(i)^h.charCodeAt(i);if(z)return null;const age=Date.now()/1000-Number(p.get("auth_date")||0);if(age< -60||age>3600)return null;try{const u=JSON.parse(p.get("user")||"null");return u&&u.id?u:null}catch{return null}}
-function dashboardPage(){const n=toB64(crypto.getRandomValues(new Uint8Array(16)));const html='<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>داشبورد ایجنت</title><script nonce="'+n+'" src="https://telegram.org/js/telegram-web-app.js"></script><style nonce="'+n+'">body{background:#111827;color:#eef2ff;font:14px Tahoma;padding:14px;max-width:700px;margin:auto}button{padding:9px;margin:4px;border:0;border-radius:8px;background:#456bd6;color:white}section{background:#1f2937;padding:14px;border-radius:12px;margin:10px 0}input,textarea{box-sizing:border-box;width:100%;padding:10px;margin:5px 0;background:#111827;color:white;border:1px solid #475569;border-radius:8px}textarea{min-height:70px}.item{padding:9px;border-top:1px solid #475569}small{color:#aab6ca}</style><h2>🎛 داشبورد ایجنت</h2><p id="status">در حال اتصال امن…</p><nav><button data-v="home">نمای کلی</button><button data-v="memory">حافظه</button><button data-v="skills">مهارت‌ها</button><button data-v="services">سرویس‌ها</button><button data-v="settings">تنظیمات</button><button data-v="audit">گزارش</button><button data-v="usage">آمار مصرف</button></nav><p id="msg"></p><main id="view"></main><script nonce="'+n+'">const tg=window.Telegram&&Telegram.WebApp;if(tg){tg.ready();tg.expand()}const init=tg?tg.initData:"";const $=x=>document.getElementById(x);const esc=x=>String(x||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;"}[c]));async function api(p,m,b){const r=await fetch("/api/dashboard/"+p,{method:m||"GET",headers:{"X-Tg-Init":init,...(b?{"Content-Type":"application/json"}:{})},body:b?JSON.stringify(b):undefined});const j=await r.json();if(!r.ok)throw Error(j.error||"خطا");return j}function note(t){$("msg").textContent=t||""}async function go(v){try{note("");let r;if(v==="home"){r=await api("state");$("view").innerHTML="<section>پیام‌ها: "+r.messages+"<br>حافظه: "+r.memories+"<br>مهارت‌ها: "+r.skills+"<br>سرویس‌ها: "+r.services+"<hr>مدل اصلی: "+esc(r.model)+"<br>ارائه‌دهنده: "+esc(r.provider)+"<br>پشتیبان: "+esc(r.fallbacks)+"<p><small>تنظیم مدل فقط‌خواندنی است تا DeepSeek و پشتیبان‌ها تغییر ناخواسته نکنند.</small></p><button onclick=\\"backup()\\">بکاپ فوری</button><button onclick=\\"testModel()\\">تست مدل</button></section>"}else if(v==="memory"){r=await api("memories");$("view").innerHTML="<section><textarea id=val placeholder=حافظه></textarea><button onclick=addMem()>افزودن</button></section><section>"+r.items.map(x=>"<div class=item>"+esc(x.content)+" <button onclick=delMem("+x.id+")>حذف</button></div>").join("")+"</section>"}else if(v==="skills"){r=await api("skills");$("view").innerHTML="<section><input id=nm placeholder=نام><textarea id=ins placeholder=دستورالعمل></textarea><button onclick=addSkill()>ذخیره</button></section><section>"+r.items.map(x=>"<div class=item><b>"+esc(x.name)+"</b> "+esc(x.instructions)+" <button onclick=\\"delSkill(\\'"+encodeURIComponent(x.name)+"\\')\\">حذف</button></div>").join("")+"</section>"}else if(v==="services"){r=await api("services");$("view").innerHTML="<section><input id=sn placeholder=نام><input id=sb placeholder=https://api.example.com><input id=st type=password placeholder=توکن><button onclick=addService()>اتصال رمزنگاری‌شده</button></section><section>"+r.items.map(x=>"<div class=item>"+esc(x.name)+" · "+esc(x.base_url)+" <button onclick=\\"delService(\\'"+encodeURIComponent(x.name)+"\\')\\">قطع</button></div>").join("")+"</section>"}else if(v==="settings"){r=await api("settings");$("view").innerHTML="<section>شخصیت<textarea id=persona>"+esc(r.persona)+"</textarea><button onclick=savePersona()>ذخیره</button><button onclick=resetPersona()>بازنشانی</button></section><section><button onclick=backup()>بکاپ GitHub</button><button onclick=restore()>بازیابی بکاپ</button></section><section><label><input id=sm type=checkbox "+(r.showModel?"checked":"")+"> نمایش مدل</label><label><input id=sl type=checkbox "+(r.showLearning?"checked":"")+"> نمایش یادگیری</label><button onclick=saveFlags()>ذخیره</button></section>"}else if(v==="audit"){r=await api("audit");$("view").innerHTML="<section>"+r.items.map(x=>"<div class=item>"+esc(x.service)+" "+esc(x.method)+" HTTP "+esc(x.status)+"<br><small>"+esc(x.url)+"</small></div>").join("")+"</section>"}else if(v==="usage"){r=await api("usage");$("view").innerHTML="<section><b>۱۴ روز اخیر</b><p>درخواست‌ها: "+r.totals.requests+" · موفق: "+r.totals.ok+" · ناموفق: "+r.totals.fail+"</p><p>میانگین زمان: "+(r.totals.requests?Math.round(r.totals.ms_total/r.totals.requests):0)+"ms</p></section><section>"+r.items.map(x=>"<div class=item><b>"+esc(x.day)+" · "+esc(x.model)+"</b><br>درخواست: "+x.requests+" · موفق: "+x.ok+" · ناموفق: "+x.fail+"<br><small>میانگین: "+(x.requests?Math.round(x.ms_total/x.requests):0)+"ms · بیشینه: "+x.ms_max+"ms</small></div>").join("")+"</section>"}}catch(e){note(e.message)}}async function act(f){try{await f();note("انجام شد ✓")}catch(e){note(e.message)}}function addMem(){act(async()=>{await api("memories","POST",{content:$("val").value});go("memory")})}function delMem(i){act(async()=>{await api("memories/"+i,"DELETE");go("memory")})}function addSkill(){act(async()=>{await api("skills","POST",{name:$("nm").value,instructions:$("ins").value});go("skills")})}function delSkill(n){act(async()=>{await api("skills/"+n,"DELETE");go("skills")})}function addService(){act(async()=>{await api("services","POST",{name:$("sn").value,base:$("sb").value,token:$("st").value});go("services")})}function delService(n){act(async()=>{await api("services/"+n,"DELETE");go("services")})}function savePersona(){act(()=>api("persona","POST",{persona:$("persona").value}))}function resetPersona(){act(async()=>{await api("persona","POST",{persona:""});go("settings")})}function saveFlags(){act(()=>api("settings","POST",{showModel:$("sm").checked,showLearning:$("sl").checked}))}function backup(){act(()=>api("backup","POST",{}))}function restore(){if(confirm("بازیابی بکاپ؟"))act(async()=>{await api("restore","POST",{});go("home")})}function testModel(){act(async()=>{const r=await api("test","POST",{});note(r.text+" · "+r.ms+"ms")})}document.querySelector("nav").onclick=e=>{const b=e.target.closest("button[data-v]");if(b)go(b.dataset.v)};(async()=>{try{const r=await api("state");$("status").textContent="ورود امن تأیید شد · "+esc(r.owner);go("home")}catch(e){$("status").textContent=e.message;$("view").textContent="از داخل تلگرام دستور /dashboard را بزن."}})();</script>';
-return new Response(html,{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+n+"' https://telegram.org; style-src 'nonce-"+n+"'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://web.telegram.org https://*.telegram.org https://telegram.org"}})}
+function dashboardPage() {
+  const nonce = toB64(crypto.getRandomValues(new Uint8Array(16)));
+  const html = `<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>داشبورد ایجنت</title>
+<script nonce="${nonce}" src="https://telegram.org/js/telegram-web-app.js"></script>
+<style nonce="${nonce}">
+:root{color-scheme:dark}body{background:#111827;color:#eef2ff;font:14px Tahoma,Arial;padding:14px;max-width:760px;margin:auto}
+button{padding:9px 12px;margin:4px;border:0;border-radius:8px;background:#456bd6;color:white;cursor:pointer}
+section{background:#1f2937;padding:14px;border-radius:12px;margin:10px 0}
+input,textarea{box-sizing:border-box;width:100%;padding:10px;margin:5px 0;background:#111827;color:white;border:1px solid #475569;border-radius:8px}
+textarea{min-height:80px}.item{padding:10px;border-top:1px solid #475569;overflow-wrap:anywhere}small{color:#aab6ca}
+nav{display:flex;flex-wrap:wrap;gap:4px}#msg{color:#fbbf24;min-height:20px}
+</style>
+</head><body>
+<h2>🎛 داشبورد ایجنت</h2><p id="status">در حال اتصال امن…</p>
+<nav id="nav">
+<button data-view="home">نمای کلی</button><button data-view="memory">حافظه</button>
+<button data-view="skills">مهارت‌ها</button><button data-view="services">سرویس‌ها</button>
+<button data-view="settings">تنظیمات</button><button data-view="audit">گزارش</button>
+<button data-view="usage">آمار مصرف</button>
+</nav><p id="msg"></p><main id="view"></main>
+<script nonce="${nonce}">
+"use strict";
+const tg=window.Telegram&&window.Telegram.WebApp;
+if(tg){tg.ready();tg.expand()}
+const init=tg?tg.initData:"";
+const $=id=>document.getElementById(id);
+const esc=value=>String(value??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+async function api(path,method="GET",body){
+  const headers={"X-Tg-Init":init};
+  if(body!==undefined)headers["Content-Type"]="application/json";
+  const response=await fetch("/api/dashboard/"+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
+  const data=await response.json().catch(()=>({error:"پاسخ نامعتبر سرور"}));
+  if(!response.ok)throw Error(data.error||"درخواست ناموفق بود");
+  return data;
+}
+function note(message){$("msg").textContent=message||""}
+async function go(view){
+  try{
+    note("");
+    let r,html="";
+    if(view==="home"){
+      r=await api("state");
+      html="<section>پیام‌ها: "+r.messages+"<br>حافظه: "+r.memories+"<br>مهارت‌ها: "+r.skills+"<br>سرویس‌ها: "+r.services+
+        "<hr>مدل اصلی: "+esc(r.model)+"<br>ارائه‌دهنده: "+esc(r.provider)+"<br>پشتیبان: "+esc(r.fallbacks)+
+        "<p><small>مسیر اصلی DeepSeek و پشتیبان‌های فعلی حفظ شده‌اند؛ تغییر مدل از این پنل انجام نمی‌شود.</small></p>"+
+        "<button data-action='backup'>بکاپ فوری</button><button data-action='test'>تست مدل</button></section>";
+    }else if(view==="memory"){
+      r=await api("memories");
+      html="<section><textarea id='new-memory' placeholder='حافظه جدید'></textarea><button data-action='add-memory'>افزودن حافظه</button></section><section>"+
+        r.items.map(x=>"<div class='item'>"+esc(x.content)+" <button data-action='delete-memory' data-id='"+x.id+"'>حذف</button></div>").join("")+"</section>";
+    }else if(view==="skills"){
+      r=await api("skills");
+      html="<section><input id='skill-name' placeholder='نام مهارت'><textarea id='skill-instructions' placeholder='دستورالعمل'></textarea><button data-action='add-skill'>ذخیره مهارت</button></section><section>"+
+        r.items.map(x=>"<div class='item'><b>"+esc(x.name)+"</b><p>"+esc(x.instructions)+"</p><button data-action='delete-skill' data-id='"+encodeURIComponent(x.name)+"'>حذف</button></div>").join("")+"</section>";
+    }else if(view==="services"){
+      r=await api("services");
+      html="<section><input id='service-name' placeholder='نام سرویس'><input id='service-base' placeholder='https://api.example.com'><input id='service-token' type='password' autocomplete='off' placeholder='توکن سرویس'><button data-action='add-service'>اتصال رمزنگاری‌شده</button><small>توکن فقط رمزنگاری‌شده ذخیره می‌شود و در فهرست نمایش داده نمی‌شود.</small></section><section>"+
+        r.items.map(x=>"<div class='item'><b>"+esc(x.name)+"</b> · "+esc(x.base_url)+" <button data-action='delete-service' data-id='"+encodeURIComponent(x.name)+"'>قطع اتصال</button></div>").join("")+"</section>";
+    }else if(view==="settings"){
+      r=await api("settings");
+      html="<section>شخصیت ربات<textarea id='persona'>"+esc(r.persona)+"</textarea><button data-action='save-persona'>ذخیره شخصیت</button><button data-action='reset-persona'>بازنشانی</button></section>"+
+        "<section><button data-action='backup'>بکاپ GitHub</button><button data-action='restore'>بازیابی بکاپ</button></section>"+
+        "<section><label><input id='show-model' type='checkbox' "+(r.showModel?"checked":"")+"> نمایش نام مدل</label>"+
+        "<label><input id='show-learning' type='checkbox' "+(r.showLearning?"checked":"")+"> نمایش یادگیری</label><button data-action='save-flags'>ذخیره تنظیمات</button></section>";
+    }else if(view==="audit"){
+      r=await api("audit");
+      html="<section>"+r.items.map(x=>"<div class='item'>"+esc(x.service)+" · "+esc(x.method)+" · HTTP "+esc(x.status)+"<br><small>"+esc(x.url)+"</small></div>").join("")+"</section>";
+    }else if(view==="usage"){
+      r=await api("usage");
+      html="<section><b>۱۴ روز اخیر</b><p>درخواست‌ها: "+r.totals.requests+" · موفق: "+r.totals.ok+" · ناموفق: "+r.totals.fail+"</p><p>میانگین زمان: "+(r.totals.requests?Math.round(r.totals.ms_total/r.totals.requests):0)+"ms</p></section><section>"+
+        r.items.map(x=>"<div class='item'><b>"+esc(x.day)+" · "+esc(x.model)+"</b><br>درخواست: "+x.requests+" · موفق: "+x.ok+" · ناموفق: "+x.fail+"<br><small>میانگین: "+(x.requests?Math.round(x.ms_total/x.requests):0)+"ms · بیشینه: "+x.ms_max+"ms</small></div>").join("")+"</section>";
+    }
+    $("view").innerHTML=html||"<section>داده‌ای برای نمایش نیست.</section>";
+  }catch(error){note(error.message)}
+}
+async function act(action,button){
+  try{
+    if(button)button.disabled=true;
+    if(action==="add-memory"){await api("memories","POST",{content:$("new-memory").value});await go("memory")}
+    else if(action==="delete-memory"){await api("memories/"+button.dataset.id,"DELETE");await go("memory")}
+    else if(action==="add-skill"){await api("skills","POST",{name:$("skill-name").value,instructions:$("skill-instructions").value});await go("skills")}
+    else if(action==="delete-skill"){await api("skills/"+button.dataset.id,"DELETE");await go("skills")}
+    else if(action==="add-service"){await api("services","POST",{name:$("service-name").value,base:$("service-base").value,token:$("service-token").value});await go("services")}
+    else if(action==="delete-service"){if(!confirm("اتصال سرویس قطع شود؟"))return;await api("services/"+button.dataset.id,"DELETE");await go("services")}
+    else if(action==="save-persona"){await api("persona","POST",{persona:$("persona").value});note("شخصیت ذخیره شد ✓")}
+    else if(action==="reset-persona"){await api("persona","POST",{persona:""});await go("settings")}
+    else if(action==="save-flags"){await api("settings","POST",{showModel:$("show-model").checked,showLearning:$("show-learning").checked});note("تنظیمات ذخیره شد ✓")}
+    else if(action==="backup"){await api("backup","POST",{});note("بکاپ انجام شد ✓")}
+    else if(action==="restore"){if(!confirm("بازیابی ممکن است حافظه و مهارت‌های فعلی را جایگزین کند. ادامه می‌دهی؟"))return;const result=await api("restore","POST",{});note("بازیابی انجام شد: "+(result.result?.memories||0)+" حافظه و "+(result.result?.skills||0)+" مهارت");await go("home")}
+    else if(action==="test"){const result=await api("test","POST",{});note(result.text+" · "+result.ms+"ms")}
+  }catch(error){note(error.message)}
+  finally{if(button)button.disabled=false}
+}
+$("nav").addEventListener("click",event=>{const button=event.target.closest("button[data-view]");if(button)go(button.dataset.view)});
+$("view").addEventListener("click",event=>{const button=event.target.closest("button[data-action]");if(button)act(button.dataset.action,button)});
+(async()=>{try{const state=await api("state");$("status").textContent="ورود امن تأیید شد · "+esc(state.owner);await go("home")}catch(error){$("status").textContent=error.message;$("view").textContent="داشبورد را از داخل تلگرام و با دستور /dashboard باز کن."}})();
+</script></body></html>`;
+  return new Response(html,{headers:{
+    "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",
+    "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
+    "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"' https://telegram.org; style-src 'nonce-"+nonce+"'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://web.telegram.org https://*.telegram.org https://telegram.org"
+  }});
+}
 async function dashboardApi(req,env,url){try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await req.text()}catch{return dashJSON({error:"بدنه نامعتبر"},400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
 if(m==="GET"&&p==="state"){const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:env.KAYA_MODEL||env.AI_MODEL||"DeepSeek",provider:env.KAYA_API_KEY?"KayaAI / DeepSeek":"تنظیم‌نشده",fallbacks:[env.AI_FALLBACK_MODEL,env.AI_MODEL].filter(Boolean).join(" ← ")||"پیکربندی Worker"})}
 if(m==="GET"&&p==="memories")return dashJSON({items:(await env.DB.prepare("SELECT id,content FROM memories ORDER BY id DESC LIMIT 200").all()).results});if(m==="POST"&&p==="memories"){const v=String(b.content||"").trim().slice(0,300);if(!v)return bad("متن خالی است");await env.DB.prepare("INSERT OR IGNORE INTO memories(content,created_at) VALUES(?,?)").bind(v,Date.now()).run();return dashJSON({ok:true})}let x=p.match(/^memories\/(\d+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM memories WHERE id=?").bind(+x[1]).run();return dashJSON({ok:true})}
