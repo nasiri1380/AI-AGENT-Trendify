@@ -1036,9 +1036,17 @@ async function callProvider(cfg, messages, opts, attempts) {
       }
       let data = null;
       try { data = JSON.parse(text); } catch {}
-      const content = data?.choices?.[0]?.message?.content;
-      if (res.ok && content && content.trim()) return content;
-      last = `HTTP ${res.status}: ${text.slice(0, 400)}${res.ok && !content ? " (پاسخ خالی)" : ""}`;
+      const message = data?.choices?.[0]?.message;
+      const rawContent = message?.content;
+      const content = typeof rawContent === "string"
+        ? rawContent
+        : Array.isArray(rawContent)
+          ? rawContent.map((part) => typeof part === "string" ? part : (part?.text || part?.content || "")).join("\n")
+          : "";
+      if (res.ok && content.trim()) return content;
+      if (res.ok && message?.tool_calls?.length) {
+        last = "provider returned native tool_calls, but no compatible tool-call payload was supplied";
+      } else last = `HTTP ${res.status}: ${text.slice(0, 400)}${res.ok && !content.trim() ? " (پاسخ خالی یا قالب ناشناخته)" : ""}`;
     } catch (e) {
       last = e?.name === "AbortError" || String(e?.message || "").includes("timeout")
         ? "timeout: model provider exceeded request deadline"
