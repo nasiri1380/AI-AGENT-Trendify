@@ -87,6 +87,7 @@ export default {
     }
 
     let notifyChat = null;
+    let claimedUpdateId = null;
     try {
       await ensureSchema(env);
       const payload = await request.json();
@@ -113,6 +114,7 @@ export default {
           "INSERT OR IGNORE INTO processed_updates (update_id, created_at) VALUES (?, ?)"
         ).bind(payload.update_id, Date.now()).run();
         if ((claim.meta?.changes || 0) === 0) return new Response("OK");
+        claimedUpdateId = payload.update_id;
       }
 
       if (cq) {
@@ -158,6 +160,11 @@ export default {
       await send(env, chatId, out.text, out.markup);
     } catch (err) {
       console.error(err);
+      // Allow Telegram to retry after a failed handler; successful updates remain claimed.
+      if (claimedUpdateId !== null) {
+        await env.DB.prepare("DELETE FROM processed_updates WHERE update_id = ?")
+          .bind(claimedUpdateId).run().catch(() => {});
+      }
       if (notifyChat) {
         await send(env, notifyChat, `⚠️ خطای داخلی: ${String((err && err.message) || err).slice(0, 300)}\nدوباره امتحان کن یا کار را کوچک‌تر کن.`).catch(() => {});
       }
@@ -170,6 +177,8 @@ export default {
       (async () => {
         await ensureSchema(env);
         await nightlyMaintenance(env, event.scheduledTime);
+        await env.DB.prepare("DELETE FROM processed_updates WHERE created_at < ?")
+          .bind(Date.now() - 7 * 86400000).run();
       })().catch((e) => console.error(e))
     );
   }
