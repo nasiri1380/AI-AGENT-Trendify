@@ -5,7 +5,7 @@
 //  - شخصیت قفل‌شده (فقط با دستور /persona عوض می‌شود)
 //  - بکاپ گیت‌هاب، پاکسازی شبانه، گزارش هفتگی
 //
-//  Secrets:  TELEGRAM_TOKEN, AI_API_KEY, WEBHOOK_SECRET, VAULT_KEY, GITHUB_TOKEN, TAVILY_API_KEY (اختیاری)
+//  Secrets:  TELEGRAM_TOKEN, AI_API_KEY, GROQ_API_KEY (اختیاری)، OPENROUTER_API_KEY (اختیاری)، AI_FALLBACK_KEY (اختیاری)، WEBHOOK_SECRET, VAULT_KEY, GITHUB_TOKEN, TAVILY_API_KEY (اختیاری)
 //  فایل‌ها: txt/کد/csv/json، docx، pptx، xlsx (PDF هنوز نه)
 //  Vars:     AI_VISION (=1 برای مدل‌های بینا)، AI_API_URL, AI_MODEL, AI_REASONING_EFFORT (اختیاری)، AI_FALLBACK_URL/AI_FALLBACK_MODEL + Secret: AI_FALLBACK_KEY (اختیاری)، OWNER_ID, GITHUB_REPO, TIMEZONE (مثلاً Europe/Berlin), SELF_WORKER_NAME (نام همین ورکر)
 //  Binding:  DB (D1)
@@ -133,8 +133,8 @@ export default {
 
       let image = null;
       if (isImageMsg) {
-        if (!env.AI_VISION) {
-          await send(env, chatId, "تصویر را دریافت کردم ولی مدل فعلی تصویر نمی‌فهمد. با یک مدل بینا (مثل gemini-3.5-flash) متغیر AI_VISION=1 را بگذار.");
+        if (!env.AI_VISION && !env.GROQ_API_KEY && !env.OPENROUTER_API_KEY) {
+          await send(env, chatId, "تصویر را دریافت کردم ولی هیچ‌کدام از مدل‌های تنظیم‌شده قابلیت تصویر ندارند. یک کلید Groq یا OpenRouter اضافه کن، یا AI_VISION=1 را برای مدل اصلیِ بینا فعال کن.");
           return new Response("OK");
         }
         image = await fetchTelegramImage(env, msg);
@@ -977,66 +977,66 @@ async function handleCommand(env, chatId, text, msgId) {
 
 // ==================== توابع کمکی ====================
 
-// تماس با مدل: سرویس اصلی؛ اگر خطا داد (مثلاً سهمیه تمام شد) سرویس پشتیبان (اختیاری).
-// بعد از خطای اصلی، چند دقیقه مستقیم سراغ پشتیبان می‌رود تا هر پیام الکی منتظر مدل خراب نماند.
-let primarySkipUntil = 0;
+// تماس با مدل: Groq اصلی، OpenRouter رایگان پشتیبان؛ Gemini/legacy تا زمان تنظیم کلیدها حفظ می‌شود.
+const GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions";
+const GROQ_MODEL = "qwen/qwen3.8-27b";
+const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
+const OPENROUTER_MODEL = "openrouter/free";
 const FALLBACK_VARS = ["AI_FALLBACK_URL", "AI_FALLBACK_KEY", "AI_FALLBACK_MODEL"];
+let primarySkipUntil = 0;
 
 async function callAI(env, messages, opts = {}) {
-  const primaryCfg = { url: env.AI_API_URL, key: env.AI_API_KEY, model: env.AI_MODEL, effort: env.AI_REASONING_EFFORT };
-  const hasFb = FALLBACK_VARS.every((k) => !!env[k]);
+  const groqCfg = env.GROQ_API_KEY ? { url: GROQ_API_URL, key: env.GROQ_API_KEY, model: GROQ_MODEL } : null;
+  const legacyPrimaryCfg = { url: env.AI_API_URL, key: env.AI_API_KEY, model: env.AI_MODEL, effort: env.AI_REASONING_EFFORT };
+  const primaryCfg = groqCfg || legacyPrimaryCfg;
+  const openRouterCfg = env.OPENROUTER_API_KEY ? { url: OPENROUTER_API_URL, key: env.OPENROUTER_API_KEY, model: OPENROUTER_MODEL } : null;
+  const legacyFallbackCfg = FALLBACK_VARS.every((k) => !!env[k])
+    ? { url: env.AI_FALLBACK_URL, key: env.AI_FALLBACK_KEY, model: env.AI_FALLBACK_MODEL } : null;
+  const fallbackCfg = openRouterCfg || legacyFallbackCfg;
+  const hasFb = !!fallbackCfg;
   const skipPrimary = hasFb && Date.now() < primarySkipUntil;
+  const totalBudget = Math.max(5000, Math.min(20000, Number(opts.timeout_ms) || 20000));
+  const started = Date.now();
 
   let primary = null;
   if (!skipPrimary) {
-    primary = await callProvider(primaryCfg, messages, opts, 1);
+    const primaryTimeout = hasFb ? Math.max(5000, Math.min(14000, totalBudget - 6000)) : totalBudget;
+    primary = await callProvider(primaryCfg, messages, { ...opts, timeout_ms: primaryTimeout }, 1);
     if (!isAIError(primary)) return primary;
   }
-  if (!hasFb) return primary;
 
-  // مدل پشتیبان تصویر نمی‌فهمد
-  const textOnly = messages.map((m) => Array.isArray(m.content)
-    ? { ...m, content: m.content.filter((x) => x.type === "text").map((x) => x.text).join("\n") + "\n[تصویر حذف شد: مدل پشتیبان تصویر نمی‌فهمد]" }
-    : m);
-  const fb = await callProvider(
-    { url: env.AI_FALLBACK_URL, key: env.AI_FALLBACK_KEY, model: env.AI_FALLBACK_MODEL },
-    textOnly, opts, 1
-  );
+  let remaining = totalBudget - (Date.now() - started);
+  if (!hasFb || remaining < 5000) return primary || `${AI_ERR} primary provider unavailable`;
+
+  // Keep image content intact; OpenRouter's free router can select a vision-capable route.
+  const fb = await callProvider(fallbackCfg, messages, { ...opts, timeout_ms: Math.min(20000, remaining) }, 1);
   const cut = (x) => String(x).slice(AI_ERR.length + 1, AI_ERR.length + 200);
 
   if (!isAIError(fb)) {
-    if (opts.trace) opts.trace.fallback = env.AI_FALLBACK_MODEL;
+    if (opts.trace) opts.trace.fallback = fallbackCfg.model;
     if (!skipPrimary) {
       primarySkipUntil = Date.now() + 180000;
-      await setSetting(env, "fallback_event", JSON.stringify({ ts: Date.now(), reason: cut(primary) })).catch(() => {});
+      await setSetting(env, "fallback_event", JSON.stringify({ ts: Date.now(), reason: cut(primary), provider: fallbackCfg.model })).catch(() => {});
     }
     return fb;
   }
 
-  // پشتیبان هم شکست خورد: اگر اصلی را رد کرده بودیم، یک بار آخر امتحانش کن
-  if (skipPrimary) {
-    const p2 = await callProvider(primaryCfg, messages, opts, 1);
+  remaining = totalBudget - (Date.now() - started);
+  if (skipPrimary && remaining >= 5000) {
+    const p2 = await callProvider(primaryCfg, messages, { ...opts, timeout_ms: Math.min(20000, remaining) }, 1);
     if (!isAIError(p2)) { primarySkipUntil = 0; return p2; }
     primary = p2;
   }
-  return `${AI_ERR} اصلی: ${cut(primary)} | پشتیبان: ${cut(fb)}`;
+  return `${AI_ERR} اصلی: ${cut(primary || "skipped")} | پشتیبان: ${cut(fb)}`;
 }
 
 async function callProvider(cfg, messages, opts, attempts) {
   let last = "";
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
-      const body = {
-        model: cfg.model,
-        messages,
-        temperature: opts.temperature ?? 0.7,
-        max_tokens: opts.max_tokens ?? 1500
-      };
+      const body = { model: cfg.model, messages, temperature: opts.temperature ?? 0.7, max_tokens: opts.max_tokens ?? 1500 };
       if (cfg.effort) body.reasoning_effort = cfg.effort;
-      if (!cfg.url || !cfg.key || !cfg.model) {
-        last = "configuration: AI endpoint, key, or model is missing";
-        break;
-      }
+      if (!cfg.url || !cfg.key || !cfg.model) { last = "configuration: AI endpoint, key, or model is missing"; break; }
       const ctl = new AbortController();
       const timeoutMs = Math.max(5000, Math.min(20000, Number(opts.timeout_ms) || 20000));
       const timer = setTimeout(() => ctl.abort("provider timeout"), timeoutMs);
@@ -1044,31 +1044,31 @@ async function callProvider(cfg, messages, opts, attempts) {
       try {
         res = await fetch(cfg.url, {
           method: "POST",
-          headers: { Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-          signal: ctl.signal
+          headers: { Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json",
+            ...(cfg.url === OPENROUTER_API_URL ? { "X-Title": "Trendify Telegram Agent" } : {}) },
+          body: JSON.stringify(body), signal: ctl.signal
         });
         text = await res.text();
-      } finally {
-        clearTimeout(timer);
-      }
+      } finally { clearTimeout(timer); }
       let data = null;
       try { data = JSON.parse(text); } catch {}
       const message = data?.choices?.[0]?.message;
       const rawContent = message?.content;
-      const content = typeof rawContent === "string"
-        ? rawContent
-        : Array.isArray(rawContent)
-          ? rawContent.map((part) => typeof part === "string" ? part : (part?.text || part?.content || "")).join("\n")
-          : "";
+      const content = typeof rawContent === "string" ? rawContent
+        : Array.isArray(rawContent) ? rawContent.map((part) => typeof part === "string" ? part : (part?.text || part?.content || "")).join("\n") : "";
       if (res.ok && content.trim()) return content;
-      if (res.ok && message?.tool_calls?.length) {
-        last = "provider returned native tool_calls, but no compatible tool-call payload was supplied";
-      } else last = `HTTP ${res.status}: ${text.slice(0, 400)}${res.ok && !content.trim() ? " (پاسخ خالی یا قالب ناشناخته)" : ""}`;
+      if (res.ok && message?.tool_calls?.length) last = "provider returned native tool_calls, but no compatible tool-call payload was supplied";
+      else last = `HTTP ${res.status}: ${text.slice(0, 400)}${res.ok && !content.trim() ? " (پاسخ خالی یا قالب ناشناخته)" : ""}`;
     } catch (e) {
       last = e?.name === "AbortError" || String(e?.message || "").includes("timeout")
-        ? "timeout: model provider exceeded request deadline"
-        : "network: " + (e?.message || String(e));
+        ? "timeout: model provider exceeded request deadline" : "network: " + (e?.message || String(e));
+    }
+    if (attempt < attempts - 1) await new Promise((r) => setTimeout(r, 700));
+  }
+  console.error("AI_ERROR", last);
+  return `${AI_ERR} ${last}`;
+}
+ge || String(e));
     }
     if (attempt < attempts - 1) await new Promise((r) => setTimeout(r, 700));
   }
