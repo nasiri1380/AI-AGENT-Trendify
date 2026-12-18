@@ -697,7 +697,6 @@ ${skills.results.map((s) => `${s.name}: ${s.instructions}`).join("\n") || "(خا
 }
 
 // ==================== پاکسازی شبانه + گزارش هفتگی ====================
-
 async function nightlyMaintenance(env, scheduledTime) {
   const [memories, skills, lastRaw, mx] = await Promise.all([
     env.DB.prepare("SELECT id, content, created_at FROM memories ORDER BY id").all(),
@@ -976,34 +975,82 @@ async function handleCommand(env, chatId, text, msgId) {
 
 // ==================== توابع کمکی ====================
 
-// KayaAI is the preferred text provider; Workers AI and Gemini remain fallbacks.
+// KayaAI smart routing: deterministic classification, with DeepSeek as the safe text fallback.
 const WORKERS_AI_MODEL_DEFAULT = "@cf/qwen/qwen3.8-27b";
 const KAYA_API_URL_DEFAULT = "https://kayaai.ir/api/chat/completions";
 const KAYA_MODEL_DEFAULT = "deepseek/deepseek-v4-flash";
+// These two IDs are provisional guesses based on the public-facing model names.
+// If KayaAI rejects either ID, that route is cooled down and DeepSeek is used.
+const KAYA_MODEL_CLAUDE_DEFAULT = "anthropic/claude-opus-latest";
+const KAYA_MODEL_GPT_DEFAULT = "openai/gpt-astra-latest";
 const FALLBACK_VARS = ["AI_FALLBACK_URL", "AI_FALLBACK_KEY", "AI_FALLBACK_MODEL"];
-// Module-scoped cooldowns prevent repeatedly calling a provider that just failed.
 let primarySkipUntil = 0;
-let kayaSkipUntil = 0;
+const kayaModelSkipUntil = new Map();
+
+function chooseKayaModel(messages) {
+  const lastUser = [...messages].reverse().find((m) => m.role === "user");
+  const userText = (typeof lastUser?.content === "string" ? lastUser.content :
+    Array.isArray(lastUser?.content) ? lastUser.content.map((p) => p?.text || "").join("\n") : "").toLowerCase();
+  const coding = /(کد|کدنویس|برنامه.?نویس|دیباگ|باگ|خطا در کد|refactor|debug|code review|typescript|javascript|python|sql|api|worker|cloudflare|معمار|architecture|پیاده.?سازی)/i;
+  const gpt = /(استدلال|منطق|تحلیل چندمرحله|برنامه.?ریزی|پلن|مقایسه عمیق|تصمیم.?گیری|دستورالعمل|خروجی ساختاریافته|structured|reasoning|step.?by.?step|بررسی گزینه|ارزیابی)/i;
+  if (coding.test(userText)) return "claude";
+  if (gpt.test(userText)) return "gpt";
+  // Short conversational turns stay on the inexpensive model.
+  if (userText.trim().length < 220 && !/(تحلیل|طراحی|بررسی|ساخت|ایجاد|توضیح کامل|چند مرحله)/i.test(userText)) return "deepseek";
+  return "gpt";
+}
 
 async function callAI(env, messages, opts = {}) {
   const hasImage = messages.some((m) => Array.isArray(m.content) &&
     m.content.some((part) => part?.type === "image_url" || part?.type === "input_image"));
   const kayaConfigured = !!env.KAYA_API_KEY;
 
-  // KayaAI DeepSeek is text-first until image support is explicitly verified.
-  // Image requests go directly to the vision-capable Workers AI / Gemini path.
-  if (kayaConfigured && !hasImage && Date.now() >= kayaSkipUntil) {
-    const kaya = await callProvider({
-      url: env.KAYA_API_URL || KAYA_API_URL_DEFAULT,
-      key: env.KAYA_API_KEY,
-      model: env.KAYA_MODEL || KAYA_MODEL_DEFAULT    }, messages, opts, 1);
-    if (!isAIError(kaya)) {
-      kayaSkipUntil = 0;
-      if (opts.trace) opts.trace.primary = env.KAYA_MODEL || KAYA_MODEL_DEFAULT;
-      return kaya;
+  // Keep image requests on the existing vision-capable Workers AI / Gemini route.
+  if (kayaConfigured && !hasImage) {
+    const route = chooseKayaModel(messages);
+    const model = route === "claude"
+      ? (env.KAYA_MODEL_CLAUDE || KAYA_MODEL_CLAUDE_DEFAULT)
+      : route === "gpt"
+        ? (env.KAYA_MODEL_GPT || KAYA_MODEL_GPT_DEFAULT)
+        : (env.KAYA_MODEL || KAYA_MODEL_DEFAULT);
+    const now = Date.now();
+    if (now >= (kayaModelSkipUntil.get(model) || 0)) {
+      const result = await callProvider({
+        url: env.KAYA_API_URL || KAYA_API_URL_DEFAULT,
+        key: env.KAYA_API_KEY,
+        model
+      }, messages, opts, 1);
+      if (!isAIError(result)) {
+        kayaModelSkipUntil.delete(model);
+        if (opts.trace) {
+          opts.trace.primary = model;
+          opts.trace.route = route;
+        }
+        return result;
+      }
+      kayaModelSkipUntil.set(model, Date.now() + 180000);
+      console.warn("KAYA_MODEL_ROUTE_FAILED; cooling down selected model");
+      // A failed/unknown premium model immediately falls back to the known-good DeepSeek.
+      const deepseekModel = env.KAYA_MODEL || KAYA_MODEL_DEFAULT;
+      if (model !== deepseekModel && Date.now() >= (kayaModelSkipUntil.get(deepseekModel) || 0)) {
+        const fallback = await callProvider({
+          url: env.KAYA_API_URL || KAYA_API_URL_DEFAULT,
+          key: env.KAYA_API_KEY,
+          model: deepseekModel
+        }, messages, opts, 1);
+        if (!isAIError(fallback)) {
+          if (opts.trace) {
+            opts.trace.primary = deepseekModel;
+            opts.trace.fallback = model;
+            opts.trace.route = route + " → deepseek";
+          }
+          return fallback;
+        }
+        kayaModelSkipUntil.set(deepseekModel, Date.now() + 180000);
+      }
+    } else if (opts.trace) {
+      opts.trace.route = route + " (cooldown; fallback)";
     }
-    kayaSkipUntil = Date.now() + 180000;
-    console.warn("KAYA_PROVIDER_FAILED; cooling down before retry");
   }
 
   const workersEnabled = env.AI_PRIMARY_PROVIDER === "workers_ai" &&
@@ -1016,7 +1063,6 @@ async function callAI(env, messages, opts = {}) {
       : await callWorkersAI(env, messages, opts);
     if (!isAIError(primary)) return primary;
 
-    // Gemini is also vision-capable: preserve image payloads during failover.
     const geminiCfg = {
       url: env.AI_API_URL, key: env.AI_API_KEY,
       model: env.AI_MODEL, effort: env.AI_REASONING_EFFORT
@@ -1349,7 +1395,6 @@ async function restoreFromGitHub(env) {
   const personaFile = await ghRead(env, "persona.md");
   const memFile = await ghRead(env, "memories.md");
   const skillFiles = (await ghList(env, "skills")).filter((f) => f.name.endsWith(".md"));
-
   const parsedSkills = [];
   for (const f of skillFiles) {
     const file = await ghRead(env, f.path);
