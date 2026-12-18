@@ -1146,29 +1146,38 @@ async function handleCommand(env, chatId, text, msgId) {
     }
 
     case "/model": {
-      const host = (u) => { try { return new URL(u).host; } catch { return u || "؟"; } };
-      const missing = FALLBACK_VARS.filter((k) => !env[k]);
-      let t = `🧠 مدل اصلی: ${env.AI_MODEL || "؟"} @ ${host(env.AI_API_URL)}\n`;
-      t += missing.length === 3 ? "↩️ پشتیبان: تنظیم نشده\n"
-        : missing.length ? `↩️ پشتیبان: ناقص ❌ و غیرفعال. این متغیرها دیده نشدند: ${missing.join("، ")}\n(اسم‌ها باید دقیقاً همین‌ها باشند و بعد از افزودن Deploy بزنی)\n`
-        : `↩️ پشتیبان: ${env.AI_FALLBACK_MODEL} @ ${host(env.AI_FALLBACK_URL)} ✅ فعال\n`;
-      t += `👁 بینایی (AI_VISION): ${env.AI_VISION ? "روشن" : "خاموش"}\n`;
-      let ev = null;
-      try { ev = JSON.parse((await getSetting(env, "fallback_event")) || "null"); } catch {}
-      t += ev ? `\nآخرین بار که پشتیبان وارد شد: ${Math.round((Date.now() - ev.ts) / 60000)} دقیقه پیش\nدلیل خطای اصلی: ${ev.reason}\n` : "\nتا حالا پشتیبان لازم نشده است.\n";
-
+      const deepseekReady = !!env.KAYA_API_KEY;
+      const qwenReady = !!(env.AI && typeof env.AI.run === "function");
+      const geminiReady = !!(env.AI_API_URL && env.AI_API_KEY && env.AI_MODEL);
+      let t = "🧠 ترتیب مسیریابی مدل‌ها\\n";
+      t += `۱) DeepSeek اصلی: ${env.KAYA_MODEL || KAYA_MODEL_DEFAULT} — ${deepseekReady ? "فعال" : "تنظیم نشده"}\\n`;
+      t += `۲) Workers AI / Qwen پشتیبان اول: ${env.AI_PRIMARY_MODEL || WORKERS_AI_MODEL_DEFAULT} — ${qwenReady ? "فعال" : "تنظیم نشده"}\\n`;
+      t += `۳) Gemini پشتیبان دوم: ${env.AI_MODEL || "gemini"} — ${geminiReady ? "فعال" : "تنظیم نشده"}\\n`;
+      t += "\\nدرخواست متنی: DeepSeek ← Qwen ← Gemini. درخواست تصویری از DeepSeek عبور می‌کند و ابتدا مسیر بینایی Qwen و سپس Gemini را امتحان می‌کند.\\n";
       if (arg === "test") {
-        const probe = async (cfg) => {
-          const t0 = Date.now();
-          const r = await callProvider(cfg, [{ role: "user", content: "فقط کلمه‌ی OK را بنویس." }], { max_tokens: 300, temperature: 0 }, 1);
-          return isAIError(r) ? `❌ ${String(r).slice(AI_ERR.length + 1, AI_ERR.length + 160)}` : `✅ پاسخ داد (${((Date.now() - t0) / 1000).toFixed(1)} ثانیه)`;
+        const probe = async (name, fn) => {
+          const started = Date.now();
+          try {
+            const value = await fn();
+            return isAIError(value)
+              ? `${name}: ❌ ${String(value).slice(AI_ERR.length + 1, AI_ERR.length + 150)}`
+              : `${name}: ✅ پاسخ داد (${((Date.now() - started) / 1000).toFixed(1)} ثانیه)`;
+          } catch (e) {
+            return `${name}: ❌ ${String(e?.message || e).slice(0, 140)}`;
+          }
         };
-        t += `\n🔬 تست زنده:\nاصلی: ${await probe({ url: env.AI_API_URL, key: env.AI_API_KEY, model: env.AI_MODEL, effort: env.AI_REASONING_EFFORT })}\n`;
-        t += missing.length === 0
-          ? `پشتیبان: ${await probe({ url: env.AI_FALLBACK_URL, key: env.AI_FALLBACK_KEY, model: env.AI_FALLBACK_MODEL })}\n`
-          : "پشتیبان: (تنظیم نشده/ناقص)\n";
+        t += "\\n🔬 تست مستقل هر مسیر:\\n";
+        t += await probe("DeepSeek", () => deepseekReady
+          ? callProvider({url:env.KAYA_API_URL||KAYA_API_URL_DEFAULT,key:env.KAYA_API_KEY,model:env.KAYA_MODEL||KAYA_MODEL_DEFAULT},[{role:"user",content:"فقط OK بنویس."}],{max_tokens:32,temperature:0},1)
+          : `${AI_ERR} کلید تنظیم نشده`) + "\\n";
+        t += await probe("Workers AI / Qwen", () => qwenReady
+          ? callWorkersAI(env,[{role:"user",content:"فقط OK بنویس."}],{max_tokens:32,temperature:0,timeout_ms:15000})
+          : `${AI_ERR} binding در دسترس نیست`) + "\\n";
+        t += await probe("Gemini", () => geminiReady
+          ? callProvider({url:env.AI_API_URL,key:env.AI_API_KEY,model:env.AI_MODEL,effort:env.AI_REASONING_EFFORT},[{role:"user",content:"فقط OK بنویس."}],{max_tokens:32,temperature:0},1)
+          : `${AI_ERR} تنظیمات کامل نیست`) + "\\n";
       } else {
-        t += "\nبرای تست زنده‌ی هر دو مدل: /model test";
+        t += "\\nبرای تست زنده و مستقل هر سه مسیر: /model test";
       }
       return send(env, chatId, t);
     }
