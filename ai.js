@@ -1251,111 +1251,94 @@ async function callAI(env, messages, opts = {}) {
 async function callAIInner(env, messages, opts = {}) {
   const hasImage = messages.some((m) => Array.isArray(m.content) &&
     m.content.some((part) => part?.type === "image_url" || part?.type === "input_image"));
-  const kayaConfigured = !!env.KAYA_API_KEY;
+  const cut = (x) => String(x).slice(AI_ERR.length + 1, AI_ERR.length + 220);
+  const failures = [];
 
-  // Keep image requests on the existing vision-capable Workers AI / Gemini route.
-  if (kayaConfigured && !hasImage && Date.now() >= kayaDeepSeekSkipUntil) {
-    const model = env.KAYA_MODEL || KAYA_MODEL_DEFAULT;
-    const result = await callProvider({
-      url: env.KAYA_API_URL || KAYA_API_URL_DEFAULT,
-      key: env.KAYA_API_KEY,
-      model
-    }, messages, opts, 1);
-    if (!isAIError(result)) {
-      kayaDeepSeekSkipUntil = 0;
-      if (opts.trace) {
-        opts.trace.primary = model;
-        opts.trace.route = "deepseek";
+  // Ordered routing: DeepSeek (KayaAI) -> Workers AI/Qwen -> Gemini.
+  // Image requests bypass KayaAI and use the vision-capable fallback chain.
+  if (!hasImage && env.KAYA_API_KEY) {
+    if (Date.now() < kayaDeepSeekSkipUntil) {
+      failures.push("DeepSeek در دوره توقف موقت است");
+    } else {
+      const model = env.KAYA_MODEL || KAYA_MODEL_DEFAULT;
+      const result = await callProvider({
+        url: env.KAYA_API_URL || KAYA_API_URL_DEFAULT,
+        key: env.KAYA_API_KEY,
+        model
+      }, messages, opts, 1);
+      if (!isAIError(result)) {
+        kayaDeepSeekSkipUntil = 0;
+        if (opts.trace) {
+          opts.trace.primary = model;
+          opts.trace.route = "DeepSeek";
+          opts.trace.provider = "KayaAI";
+        }
+        return result;
       }
-      return result;
+      kayaDeepSeekSkipUntil = Date.now() + 180000;
+      failures.push("DeepSeek: " + cut(result));
+      console.warn("KAYA_DEEPSEEK_FAILED; cooling down before fallback");
     }
-    // Avoid repeatedly hitting KayaAI when its balance/quota or service is unavailable.
-    kayaDeepSeekSkipUntil = Date.now() + 180000;
-    console.warn("KAYA_DEEPSEEK_FAILED; cooling down before fallback");
-    if (opts.trace) {
-      opts.trace.kayaFailed = true;
-      opts.trace.route = "deepseek → fallback";
-    }
-  } else if (kayaConfigured && !hasImage && opts.trace) {
-    opts.trace.kayaFailed = true;
-    opts.trace.route = "deepseek (cooldown; fallback)";
+  } else if (!hasImage && !env.KAYA_API_KEY) {
+    failures.push("DeepSeek: کلید KayaAI تنظیم نشده است");
   }
 
-  const workersEnabled = env.AI_PRIMARY_PROVIDER === "workers_ai" &&
-    env.AI && typeof env.AI.run === "function";
-
-  if (workersEnabled) {
-    const skipPrimary = Date.now() < primarySkipUntil;
-    const primary = skipPrimary
-      ? `${AI_ERR} Workers AI temporarily cooling down after a recent provider failure`
-      : await callWorkersAI(env, messages, opts);
-    if (!isAIError(primary)) {
-      if (opts.trace) opts.trace.primary = WORKERS_AI_MODEL_DEFAULT;
-      return primary;
+  // First fallback: Cloudflare Workers AI (Qwen).
+  let workersError = null;
+  if (env.AI && typeof env.AI.run === "function") {
+    if (Date.now() < primarySkipUntil) {
+      workersError = `${AI_ERR} Workers AI temporarily cooling down after a recent provider failure`;
+    } else {
+      workersError = await callWorkersAI(env, messages, opts);
     }
-
-    const geminiCfg = {
-      url: env.AI_API_URL, key: env.AI_API_KEY,
-      model: env.AI_MODEL, effort: env.AI_REASONING_EFFORT
-    };
-    const fb = await callProvider(geminiCfg, messages, opts, 1);
-    const cut = (x) => String(x).slice(AI_ERR.length + 1, AI_ERR.length + 220);
-
-    if (!isAIError(fb)) {
+    if (!isAIError(workersError)) {
+      primarySkipUntil = 0;
       if (opts.trace) {
-        opts.trace.primary = env.AI_MODEL || "Gemini";
+        opts.trace.primary = WORKERS_AI_MODEL_DEFAULT;
+        opts.trace.route = hasImage ? "Workers AI (vision fallback)" : "DeepSeek → Workers AI";
+        opts.trace.provider = "Cloudflare Workers AI";
+      }
+      return workersError;
+    }
+    failures.push("Workers AI/Qwen: " + cut(workersError));
+  } else {
+    failures.push("Workers AI/Qwen: binding در دسترس نیست");
+  }
+
+  // Second fallback: Gemini.
+  const geminiCfg = {
+    url: env.AI_API_URL,
+    key: env.AI_API_KEY,
+    model: env.AI_MODEL,
+    effort: env.AI_REASONING_EFFORT
+  };
+  let geminiError;
+  if (geminiCfg.url && geminiCfg.key && geminiCfg.model) {
+    geminiError = await callProvider(geminiCfg, messages, opts, 1);
+    if (!isAIError(geminiError)) {
+      if (opts.trace) {
+        opts.trace.primary = geminiCfg.model;
+        opts.trace.route = hasImage ? "Gemini (vision fallback)" : "DeepSeek → Workers AI → Gemini";
+        opts.trace.provider = "Google Gemini";
         opts.trace.fallback = WORKERS_AI_MODEL_DEFAULT;
       }
-      if (!skipPrimary) {
-        primarySkipUntil = Date.now() + 180000;
-        await setSetting(env, "fallback_event", JSON.stringify({
-          ts: Date.now(), reason: cut(primary), provider: "workers_ai"
-        })).catch(() => {});
-      }
-      return fb;
+      if (workersError && !isAIError(workersError)) primarySkipUntil = 0;
+      else primarySkipUntil = Date.now() + 180000;
+      await setSetting(env, "fallback_event", JSON.stringify({
+        ts: Date.now(), reason: failures.join(" | ").slice(0, 700), provider: "gemini"
+      })).catch(() => {});
+      return geminiError;
     }
-
-    if (skipPrimary) {
-      const retry = await callWorkersAI(env, messages, opts);
-      if (!isAIError(retry)) { primarySkipUntil = 0; return retry; }
-      return `${AI_ERR} Gemini fallback: ${cut(fb)} | Workers AI retry: ${cut(retry)}`;
-    }
-    return `${AI_ERR} Workers AI: ${cut(primary)} | Gemini fallback: ${cut(fb)}`;
+    failures.push("Gemini: " + cut(geminiError));
+  } else {
+    failures.push("Gemini: تنظیمات API کامل نیست");
   }
 
-  // Legacy OpenAI-compatible path retained for rollback and older configurations.
-  const primaryCfg = { url: env.AI_API_URL, key: env.AI_API_KEY, model: env.AI_MODEL, effort: env.AI_REASONING_EFFORT };
-  const hasFb = FALLBACK_VARS.every((k) => !!env[k]);
-  const skipPrimary = hasFb && Date.now() < primarySkipUntil;
-  let primary = null;
-  if (!skipPrimary) {
-    primary = await callProvider(primaryCfg, messages, opts, 1);
-    if (!isAIError(primary)) return primary;
+  if (opts.trace) {
+    opts.trace.route = hasImage ? "vision fallbacks failed" : "DeepSeek → Qwen → Gemini (all failed)";
+    opts.trace.primary = "unavailable";
   }
-  if (!hasFb) return primary;
-
-  const textOnly = messages.map((m) => Array.isArray(m.content)
-    ? { ...m, content: m.content.filter((x) => x.type === "text").map((x) => x.text).join("\n") + "\n[تصویر حذف شد: مدل پشتیبان تصویر نمی‌فهمد]" }
-    : m);
-  const fb = await callProvider(
-    { url: env.AI_FALLBACK_URL, key: env.AI_FALLBACK_KEY, model: env.AI_FALLBACK_MODEL },
-    textOnly, opts, 1
-  );
-  const cut = (x) => String(x).slice(AI_ERR.length + 1, AI_ERR.length + 200);
-  if (!isAIError(fb)) {
-    if (opts.trace) opts.trace.fallback = env.AI_FALLBACK_MODEL;
-    if (!skipPrimary) {
-      primarySkipUntil = Date.now() + 180000;
-      await setSetting(env, "fallback_event", JSON.stringify({ ts: Date.now(), reason: cut(primary) })).catch(() => {});
-    }
-    return fb;
-  }
-  if (skipPrimary) {
-    const p2 = await callProvider(primaryCfg, messages, opts, 1);
-    if (!isAIError(p2)) { primarySkipUntil = 0; return p2; }
-    primary = p2;
-  }
-  return `${AI_ERR} اصلی: ${cut(primary)} | پشتیبان: ${cut(fb)}`;
+  return `${AI_ERR} همه مسیرهای مدل ناموفق بودند: ${failures.join(" | ").slice(0, 900)}`;
 }
 
 async function callWorkersAI(env, messages, opts = {}) {
@@ -1778,7 +1761,7 @@ $("view").addEventListener("click",event=>{const button=event.target.closest("bu
   }});
 }
 async function dashboardApi(req,env,url){try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await req.text()}catch{return dashJSON({error:"بدنه نامعتبر"},400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
-if(m==="GET"&&p==="state"){const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:env.KAYA_MODEL||env.AI_MODEL||"DeepSeek",provider:env.KAYA_API_KEY?"KayaAI / DeepSeek":"تنظیم‌نشده",fallbacks:[env.AI_FALLBACK_MODEL,env.AI_MODEL].filter(Boolean).join(" ← ")||"پیکربندی Worker",features:{"DeepSeek":!!env.KAYA_API_KEY,"Workers AI پشتیبان":!!env.AI,"Gemini پشتیبان":!!env.AI_API_KEY,"بینایی":!!env.AI_VISION,"جستجوی وب":true,"بکاپ GitHub":!!(env.GITHUB_TOKEN&&env.GITHUB_REPO),"رمزنگاری سرویس‌ها":!!env.VAULT_KEY,"مرورگر Cloudflare":!!(await getCredential(env,env.BROWSER_SERVICE||"cloudflare")),"Executor جداگانه":!!(executorBase(env)&&String(env.EXEC_TOKEN||"").length>=16),"نقش‌های کمکی DeepSeek":true,"اتوماسیون شبانه و گزارش هفتگی":true}})}
+if(m==="GET"&&p==="state"){const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:env.KAYA_MODEL||env.AI_MODEL||"DeepSeek",provider:env.KAYA_API_KEY?"KayaAI / DeepSeek":"تنظیم‌نشده",fallbacks:[env.AI&&typeof env.AI.run==="function"?WORKERS_AI_MODEL_DEFAULT:null,env.AI_API_KEY&&env.AI_MODEL?env.AI_MODEL:null].filter(Boolean).join(" ← ")||"پیکربندی نشده",features:{"DeepSeek":!!env.KAYA_API_KEY,"Workers AI پشتیبان":!!env.AI,"Gemini پشتیبان":!!env.AI_API_KEY,"بینایی":!!env.AI_VISION,"جستجوی وب":true,"بکاپ GitHub":!!(env.GITHUB_TOKEN&&env.GITHUB_REPO),"رمزنگاری سرویس‌ها":!!env.VAULT_KEY,"مرورگر Cloudflare":!!(await getCredential(env,env.BROWSER_SERVICE||"cloudflare")),"Executor جداگانه":!!(executorBase(env)&&String(env.EXEC_TOKEN||"").length>=16),"نقش‌های کمکی DeepSeek":true,"اتوماسیون شبانه و گزارش هفتگی":true}})}
 if(m==="GET"&&p==="memories")return dashJSON({items:(await env.DB.prepare("SELECT id,content FROM memories ORDER BY id DESC LIMIT 200").all()).results});if(m==="POST"&&p==="memories"){const v=String(b.content||"").trim().slice(0,300);if(!v)return bad("متن خالی است");await env.DB.prepare("INSERT OR IGNORE INTO memories(content,created_at) VALUES(?,?)").bind(v,Date.now()).run();return dashJSON({ok:true})}let x=p.match(/^memories\/(\d+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM memories WHERE id=?").bind(+x[1]).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="skills")return dashJSON({items:(await env.DB.prepare("SELECT name,instructions FROM skills ORDER BY name").all()).results});if(m==="POST"&&p==="skills"){const n=String(b.name||"").trim().slice(0,60),v=String(b.instructions||"").trim().slice(0,1200);if(!n||!v)return bad("نام و دستورالعمل لازم است");await env.DB.prepare("INSERT INTO skills(name,instructions,updated_at) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET instructions=excluded.instructions,updated_at=excluded.updated_at").bind(n,v,Date.now()).run();return dashJSON({ok:true})}x=p.match(/^skills\/(.+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM skills WHERE name=?").bind(decodeURIComponent(x[1])).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="services")return dashJSON({items:(await env.DB.prepare("SELECT name,base_url FROM credentials ORDER BY name").all()).results});if(m==="POST"&&p==="services"){if(!env.VAULT_KEY)return bad("VAULT_KEY تنظیم نشده");const n=String(b.name||"").toLowerCase(),t=String(b.token||"");if(!/^[a-z0-9_-]{2,30}$/.test(n)||t.length<6)return bad("نام یا توکن نامعتبر");let z;try{z=new URL(String(b.base||""))}catch{return bad("آدرس نامعتبر")}if(z.protocol!=="https:"||z.username||z.password)return bad("فقط HTTPS مجاز است");const enc=await encryptSecret(env,t);await env.DB.prepare("INSERT INTO credentials(name,base_url,header,prefix,secret_enc,created_at) VALUES(?,?,\'Authorization\',\'Bearer \',?,?) ON CONFLICT(name) DO UPDATE SET base_url=excluded.base_url,secret_enc=excluded.secret_enc").bind(n,(z.origin+z.pathname).replace(/\/$/,""),enc,Date.now()).run();return dashJSON({ok:true})}x=p.match(/^services\/([^/]+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM credentials WHERE name=?").bind(decodeURIComponent(x[1])).run();return dashJSON({ok:true})}
