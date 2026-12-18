@@ -1336,10 +1336,13 @@ async function recordDashboardUsage(env, trace, ok, elapsedMs) {
     const model = String(trace.primary || trace.fallback || trace.route || "unknown").slice(0, 120);
     const success = ok ? 1 : 0;
     const ms = Math.max(0, Math.min(120000, Math.round(elapsedMs || 0)));
+    const promptTokens = Math.max(0, Math.min(10000000, Number(trace.promptTokens) || 0));
+    const completionTokens = Math.max(0, Math.min(10000000, Number(trace.completionTokens) || 0));
+    const totalTokens = Math.max(0, Math.min(20000000, Number(trace.totalTokens) || promptTokens + completionTokens));
     await env.DB.prepare(
-      "INSERT INTO usage_daily (day, model, requests, ok, fail, ms_total, ms_max) VALUES (?, ?, 1, ?, ?, ?, ?) " +
-      "ON CONFLICT(day, model) DO UPDATE SET requests = requests + 1, ok = ok + excluded.ok, fail = fail + excluded.fail, ms_total = ms_total + excluded.ms_total, ms_max = MAX(ms_max, excluded.ms_max)"
-    ).bind(day, model, success, success ? 0 : 1, ms, ms).run();
+      "INSERT INTO usage_daily (day, model, requests, ok, fail, ms_total, ms_max, prompt_tokens, completion_tokens, total_tokens) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT(day, model) DO UPDATE SET requests = requests + 1, ok = ok + excluded.ok, fail = fail + excluded.fail, ms_total = ms_total + excluded.ms_total, ms_max = MAX(ms_max, excluded.ms_max), prompt_tokens = prompt_tokens + excluded.prompt_tokens, completion_tokens = completion_tokens + excluded.completion_tokens, total_tokens = total_tokens + excluded.total_tokens"
+    ).bind(day, model, success, success ? 0 : 1, ms, ms, promptTokens, completionTokens, totalTokens).run();
   } catch (e) {
     console.warn("usage metric write failed", String(e?.message || e).slice(0, 160));
   }
@@ -1475,6 +1478,11 @@ async function callWorkersAI(env, messages, opts = {}) {
       : Array.isArray(rawContent)
         ? rawContent.map((part) => typeof part === "string" ? part : (part?.text || part?.content || "")).join("\n")
         : "";
+    if (result?.usage && opts.trace) {
+      opts.trace.promptTokens = Number(result.usage.prompt_tokens ?? result.usage.input_tokens) || 0;
+      opts.trace.completionTokens = Number(result.usage.completion_tokens ?? result.usage.output_tokens) || 0;
+      opts.trace.totalTokens = Number(result.usage.total_tokens) || opts.trace.promptTokens + opts.trace.completionTokens;
+    }
     if (content.trim()) return content;
     if (message?.tool_calls?.length) {
       return `${AI_ERR} Workers AI returned native tool_calls without text; Trendify expects its ###TOOL### text protocol`;
@@ -1527,6 +1535,11 @@ async function callProvider(cfg, messages, opts, attempts) {
         : Array.isArray(rawContent)
           ? rawContent.map((part) => typeof part === "string" ? part : (part?.text || part?.content || "")).join("\n")
           : "";
+      if (data?.usage && opts.trace) {
+        opts.trace.promptTokens = Number(data.usage.prompt_tokens ?? data.usage.input_tokens) || 0;
+        opts.trace.completionTokens = Number(data.usage.completion_tokens ?? data.usage.output_tokens) || 0;
+        opts.trace.totalTokens = Number(data.usage.total_tokens) || opts.trace.promptTokens + opts.trace.completionTokens;
+      }
       if (res.ok && content.trim()) return content;
       if (res.ok && message?.tool_calls?.length) {
         last = "provider returned native tool_calls, but no compatible tool-call payload was supplied";
@@ -1857,8 +1870,8 @@ async function go(view){
         r.items.map(x=>"<div class='item'><b>"+esc(x.name)+"</b> · "+esc(x.schedule)+" · "+(x.enabled?"فعال":"متوقف")+"<br><small>اجرای بعدی: "+new Date(x.next_run).toLocaleString()+" · تلاش مجدد: "+x.retries+"/"+x.max_retries+"</small><p>"+esc(x.prompt)+"</p><button data-action='toggle-automation' data-id='"+x.id+"'>"+(x.enabled?"توقف":"فعال‌سازی")+"</button><button data-action='delete-automation' data-id='"+x.id+"'>حذف</button></div>").join("")+"</section>";
     }else if(view==="usage"){
       r=await api("usage");
-      html="<section><b>۱۴ روز اخیر</b><p>درخواست‌ها: "+r.totals.requests+" · موفق: "+r.totals.ok+" · ناموفق: "+r.totals.fail+"</p><p>میانگین زمان: "+(r.totals.requests?Math.round(r.totals.ms_total/r.totals.requests):0)+"ms</p></section><section>"+
-        r.items.map(x=>"<div class='item'><b>"+esc(x.day)+" · "+esc(x.model)+"</b><br>درخواست: "+x.requests+" · موفق: "+x.ok+" · ناموفق: "+x.fail+"<br><small>میانگین: "+(x.requests?Math.round(x.ms_total/x.requests):0)+"ms · بیشینه: "+x.ms_max+"ms</small></div>").join("")+"</section>";
+      html="<section><b>۱۴ روز اخیر</b><p>درخواست‌ها: "+r.totals.requests+" · موفق: "+r.totals.ok+" · ناموفق: "+r.totals.fail+"</p><p>توکن ورودی: "+(r.totals.prompt_tokens||0)+" · خروجی: "+(r.totals.completion_tokens||0)+" · مجموع: "+(r.totals.total_tokens||0)+"</p><p>میانگین زمان: "+(r.totals.requests?Math.round(r.totals.ms_total/r.totals.requests):0)+"ms</p></section><section>"+
+        r.items.map(x=>"<div class='item'><b>"+esc(x.day)+" · "+esc(x.model)+"</b><br>درخواست: "+x.requests+" · موفق: "+x.ok+" · ناموفق: "+x.fail+"<br>توکن: "+(x.total_tokens||0)+" (ورودی "+(x.prompt_tokens||0)+" / خروجی "+(x.completion_tokens||0)+")<br><small>میانگین: "+(x.requests?Math.round(x.ms_total/x.requests):0)+"ms · بیشینه: "+x.ms_max+"ms</small></div>").join("")+"</section>";
     }
     $("view").innerHTML=html||"<section>داده‌ای برای نمایش نیست.</section>";
   }catch(error){note(error.message)}
@@ -1987,7 +2000,7 @@ if(m==="GET"&&p==="automations")return dashJSON({items:(await env.DB.prepare("SE
 if(m==="POST"&&p==="automations"){const name=String(b.name||"").trim().slice(0,80),prompt=String(b.prompt||"").trim().slice(0,3000),schedule=String(b.schedule||"").trim();const next=nextAutomationRun(schedule,Date.now()-60000,env.TIMEZONE||"UTC");if(!name||!prompt||!next)return bad("نام، دستور و زمان‌بندی معتبر لازم است. نمونه: daily 09:30 یا weekly 1 09:30 یا hourly یا every_15m");const id=crypto.randomUUID().replace(/-/g,"").slice(0,12);await env.DB.prepare("INSERT INTO automations(id,chat_id,name,prompt,schedule,enabled,next_run,created_at) VALUES(?,?,?,?,?,1,?,?)").bind(id,String(env.OWNER_ID),name,prompt,schedule,next,Date.now()).run();return dashJSON({ok:true,id,next_run:next})}
 x=p.match(/^automations\/([a-f0-9]+)\/toggle$/);if(m==="POST"&&x){await env.DB.prepare("UPDATE automations SET enabled=CASE WHEN enabled=1 THEN 0 ELSE 1 END WHERE id=?").bind(x[1]).run();return dashJSON({ok:true})}
 x=p.match(/^automations\/([a-f0-9]+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM automations WHERE id=?").bind(x[1]).run();return dashJSON({ok:true})}
-if(m==="GET"&&p==="usage"){const since=new Date(Date.now()-13*86400000).toISOString().slice(0,10);const rows=(await env.DB.prepare("SELECT day,model,requests,ok,fail,ms_total,ms_max FROM usage_daily WHERE day>=? ORDER BY day DESC,requests DESC LIMIT 80").bind(since).all()).results;const totals=rows.reduce((a,x)=>({requests:a.requests+x.requests,ok:a.ok+x.ok,fail:a.fail+x.fail,ms_total:a.ms_total+x.ms_total}),{requests:0,ok:0,fail:0,ms_total:0});return dashJSON({items:rows,totals})}
+if(m==="GET"&&p==="usage"){const since=new Date(Date.now()-13*86400000).toISOString().slice(0,10);const rows=(await env.DB.prepare("SELECT day,model,requests,ok,fail,ms_total,ms_max,prompt_tokens,completion_tokens,total_tokens FROM usage_daily WHERE day>=? ORDER BY day DESC,requests DESC LIMIT 80").bind(since).all()).results;const totals=rows.reduce((a,x)=>({requests:a.requests+x.requests,ok:a.ok+x.ok,fail:a.fail+x.fail,ms_total:a.ms_total+x.ms_total,prompt_tokens:a.prompt_tokens+x.prompt_tokens,completion_tokens:a.completion_tokens+x.completion_tokens,total_tokens:a.total_tokens+x.total_tokens}),{requests:0,ok:0,fail:0,ms_total:0,prompt_tokens:0,completion_tokens:0,total_tokens:0});return dashJSON({items:rows,totals})}
 if(m==="GET"&&p==="audit")return dashJSON({items:(await env.DB.prepare("SELECT ts,service,method,url,status,approved FROM audit ORDER BY id DESC LIMIT 50").all()).results});if(m==="POST"&&p==="backup"){const v=await backupToGitHub(env);if(v===false)return bad("GitHub تنظیم نشده",503);return dashJSON({ok:true})}if(m==="POST"&&p==="restore")return dashJSON({ok:true,result:await restoreFromGitHub(env)});if(m==="POST"&&p==="test"){const t=Date.now(),v=await callAI(env,[{role:"user",content:"فقط OK بنویس."}],{max_tokens:32,temperature:0});return dashJSON({ok:!isAIError(v),text:String(v).slice(0,250),ms:Date.now()-t})}return bad("مسیر پیدا نشد",404)}catch(e){console.error("dashboard api",e);return bad("خطای داخلی",500)}}
 // ==================== دیتابیس: ساخت خودکار جدول‌ها ====================
 
@@ -2005,7 +2018,7 @@ async function ensureSchema(env) {
     q("CREATE TABLE IF NOT EXISTS credentials (name TEXT PRIMARY KEY, base_url TEXT, header TEXT, prefix TEXT, secret_enc TEXT, created_at INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, chat_id TEXT, kind TEXT, payload TEXT, created_at INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, service TEXT, method TEXT, url TEXT, status INTEGER, approved INTEGER)"),
-    q("CREATE TABLE IF NOT EXISTS usage_daily (day TEXT, model TEXT, requests INTEGER NOT NULL DEFAULT 0, ok INTEGER NOT NULL DEFAULT 0, fail INTEGER NOT NULL DEFAULT 0, ms_total INTEGER NOT NULL DEFAULT 0, ms_max INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, model))"),
+    q("CREATE TABLE IF NOT EXISTS usage_daily (day TEXT, model TEXT, requests INTEGER NOT NULL DEFAULT 0, ok INTEGER NOT NULL DEFAULT 0, fail INTEGER NOT NULL DEFAULT 0, ms_total INTEGER NOT NULL DEFAULT 0, ms_max INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, model))"),
     q("CREATE TABLE IF NOT EXISTS automations (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, name TEXT NOT NULL, prompt TEXT NOT NULL, schedule TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, next_run INTEGER NOT NULL, last_run INTEGER, retries INTEGER NOT NULL DEFAULT 0, max_retries INTEGER NOT NULL DEFAULT 3, created_at INTEGER NOT NULL)")
   ]);
   // Backward-compatible migration for databases created before memory categories.
@@ -2016,6 +2029,11 @@ async function ensureSchema(env) {
   const skillColumns = await env.DB.prepare("PRAGMA table_info(skills)").all();
   if (!(skillColumns.results || []).some((column) => column.name === "enabled")) {
     await env.DB.prepare("ALTER TABLE skills ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1").run();
+  }
+  const usageColumns = await env.DB.prepare("PRAGMA table_info(usage_daily)").all();
+  const haveUsage = new Set((usageColumns.results || []).map((column) => column.name));
+  for (const [name, type] of [["prompt_tokens", "INTEGER NOT NULL DEFAULT 0"], ["completion_tokens", "INTEGER NOT NULL DEFAULT 0"], ["total_tokens", "INTEGER NOT NULL DEFAULT 0"]]) {
+    if (!haveUsage.has(name)) await env.DB.prepare("ALTER TABLE usage_daily ADD COLUMN " + name + " " + type).run();
   }
   schemaReady = true;
 }
