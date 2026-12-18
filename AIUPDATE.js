@@ -1414,7 +1414,7 @@ async function callAIInner(env, messages, opts = {}) {
       const model = env.KAYA_MODEL || KAYA_MODEL_DEFAULT;
       const result = await callProvider({
         url: env.KAYA_API_URL || KAYA_API_URL_DEFAULT,
-        key: env.KAYA_API_KEY,
+        key: deepseekKey,
         model
       }, messages, opts, 1);
       if (!isAIError(result)) {
