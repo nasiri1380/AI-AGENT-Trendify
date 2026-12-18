@@ -1853,7 +1853,7 @@ async function go(view){
       html="<section>"+r.items.map(x=>"<div class='item'>"+esc(x.service)+" · "+esc(x.method)+" · HTTP "+esc(x.status)+"<br><small>"+esc(x.url)+"</small></div>").join("")+"</section>";
     }else if(view==="automations"){
       r=await api("automations");
-      html="<section><input id='automation-name' placeholder='نام اتوماسیون'><textarea id='automation-prompt' placeholder='کاری که ایجنت باید انجام دهد'></textarea><input id='automation-schedule' placeholder='daily 09:30 | weekly 1 09:30 | hourly | every_15m'><small>ساعت روزانه/هفتگی بر اساس منطقه زمانی تنظیم‌شده‌ی ربات است؛ بررسی زمان‌بندی هر ۵ دقیقه انجام می‌شود.</small><button data-action='add-automation'>ساخت اتوماسیون</button></section><section>"+
+      html="<section><input id='automation-name' placeholder='نام اتوماسیون'><textarea id='automation-prompt' placeholder='کاری که ایجنت باید انجام دهد'></textarea><input id='automation-schedule' placeholder='daily 09:30 | weekly 1 09:30 | hourly | every_15m'><small>ساعت روزانه/هفتگی بر اساس منطقه زمانی ربات است؛ بررسی هر ۵ دقیقه انجام می‌شود. هر اجرا از سهمیه/اعتبار مدل مصرف می‌کند.</small><button data-action='add-automation'>ساخت اتوماسیون</button></section><section>"+
         r.items.map(x=>"<div class='item'><b>"+esc(x.name)+"</b> · "+esc(x.schedule)+" · "+(x.enabled?"فعال":"متوقف")+"<br><small>اجرای بعدی: "+new Date(x.next_run).toLocaleString()+" · تلاش مجدد: "+x.retries+"/"+x.max_retries+"</small><p>"+esc(x.prompt)+"</p><button data-action='toggle-automation' data-id='"+x.id+"'>"+(x.enabled?"توقف":"فعال‌سازی")+"</button><button data-action='delete-automation' data-id='"+x.id+"'>حذف</button></div>").join("")+"</section>";
     }else if(view==="usage"){
       r=await api("usage");
@@ -1900,6 +1900,77 @@ $("view").addEventListener("click",event=>{const button=event.target.closest("bu
     "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"' https://telegram.org; style-src 'nonce-"+nonce+"'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://web.telegram.org https://*.telegram.org https://telegram.org"
   }});
 }
+
+function automationLocalParts(date, timezone) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone || "UTC", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short"
+  }).formatToParts(date);
+  const v = Object.fromEntries(parts.map((x) => [x.type, x.value]));
+  const weekdays = { Sun:0, Mon:1, Tue:2, Wed:3, Thu:4, Fri:5, Sat:6 };
+  return {year:+v.year,month:+v.month,day:+v.day,hour:+v.hour,minute:+v.minute,weekday:weekdays[v.weekday]};
+}
+
+function automationLocalToUtc(y,m,d,h,min,timezone) {
+  const target=Date.UTC(y,m-1,d,h,min,0);
+  let guess=target;
+  for(let i=0;i<4;i++){
+    const p=automationLocalParts(new Date(guess),timezone);
+    const represented=Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute,0);
+    const delta=target-represented;
+    if(!delta)break;
+    guess+=delta;
+  }
+  return guess;
+}
+
+function nextAutomationRun(schedule,from=Date.now(),timezone="UTC") {
+  const s=String(schedule||"").trim();
+  if(s==="every_15m")return Math.ceil((from+1000)/900000)*900000;
+  if(s==="hourly")return Math.ceil((from+1000)/3600000)*3600000;
+  const daily=s.match(/^daily (\d{2}):(\d{2})$/);
+  const weekly=s.match(/^weekly ([0-6]) (\d{2}):(\d{2})$/);
+  if(!daily&&!weekly)return null;
+  const hh=+(daily?daily[1]:weekly[2]),mm=+(daily?daily[2]:weekly[3]);
+  if(hh>23||mm>59)return null;
+  const p=automationLocalParts(new Date(from),timezone);
+  let add=0;
+  if(daily){if(hh<p.hour||(hh===p.hour&&mm<=p.minute))add=1;}
+  else{
+    const wanted=+weekly[1];
+    add=(wanted-p.weekday+7)%7;
+    if(add===0&&(hh<p.hour||(hh===p.hour&&mm<=p.minute)))add=7;
+  }
+  const day=new Date(Date.UTC(p.year,p.month-1,p.day+add));
+  return automationLocalToUtc(day.getUTCFullYear(),day.getUTCMonth()+1,day.getUTCDate(),hh,mm,timezone);
+}
+
+async function runDueAutomations(env,scheduledTime) {
+  const now=Number(scheduledTime)||Date.now();
+  const due=await env.DB.prepare("SELECT * FROM automations WHERE enabled=1 AND next_run<=? ORDER BY next_run LIMIT 5").bind(now).all();
+  for(const job of due.results||[]){
+    const next=nextAutomationRun(job.schedule,now+1000,env.TIMEZONE||"UTC");
+    if(!next){await env.DB.prepare("UPDATE automations SET enabled=0 WHERE id=?").bind(job.id).run();continue;}
+    const claim=await env.DB.prepare("UPDATE automations SET next_run=?,last_run=? WHERE id=? AND enabled=1 AND next_run=?").bind(next,now,job.id,job.next_run).run();
+    if(!(claim.meta?.changes>0))continue;
+    try{
+      const out=await agentTurn(env,String(job.chat_id),"[سیستم] اجرای زمان‌بندی‌شده: "+job.name+"\n\n"+job.prompt);
+      if(!out||isAIError(out.text))throw new Error(String(out?.text||"پاسخ مدل ناموفق بود").slice(0,240));
+      await send(env,String(job.chat_id),out.text,out.markup);
+      await env.DB.prepare("UPDATE automations SET retries=0 WHERE id=?").bind(job.id).run();
+    }catch(e){
+      const current=await env.DB.prepare("SELECT retries,max_retries FROM automations WHERE id=?").bind(job.id).first();
+      const retries=Number(current?.retries||0)+1;
+      if(retries<=Number(current?.max_retries||3)){
+        await env.DB.prepare("UPDATE automations SET retries=?,next_run=? WHERE id=?").bind(retries,now+5*60000,job.id).run();
+      }else{
+        await env.DB.prepare("UPDATE automations SET retries=?,enabled=0 WHERE id=?").bind(retries,job.id).run();
+      }
+      console.error("automation failed",job.id,String(e?.message||e).slice(0,200));
+    }
+  }
+}
+
 async function dashboardApi(req,env,url){try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await req.text()}catch{return dashJSON({error:"بدنه نامعتبر"},400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
 if(m==="GET"&&p==="state"){const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:env.KAYA_MODEL||env.AI_MODEL||"DeepSeek",provider:env.KAYA_API_KEY?"KayaAI / DeepSeek":"تنظیم‌نشده",fallbacks:[env.AI&&typeof env.AI.run==="function"?(env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT):null,env.AI_API_KEY&&env.AI_MODEL?env.AI_MODEL:null].filter(Boolean).join(" ← ")||"پیکربندی نشده",features:{"DeepSeek":!!env.KAYA_API_KEY,"Workers AI پشتیبان":!!env.AI,"Gemini پشتیبان":!!env.AI_API_KEY,"بینایی":!!env.AI_VISION,"جستجوی وب":true,"بکاپ GitHub":!!(env.GITHUB_TOKEN&&env.GITHUB_REPO),"رمزنگاری سرویس‌ها":!!env.VAULT_KEY,"مرورگر Cloudflare":!!(await getCredential(env,env.BROWSER_SERVICE||"cloudflare")),"Executor جداگانه":!!(executorBase(env)&&String(env.EXEC_TOKEN||"").length>=16),"نقش‌های کمکی DeepSeek":true,"اتوماسیون زمان‌بندی‌شده":true,"اتوماسیون شبانه و گزارش هفتگی":true}})}
 if(m==="GET"&&p==="memories"){const q=String(url.searchParams.get("q")||"").trim().slice(0,100).replace(/[%_]/g,"");const like="%"+q+"%";return dashJSON({items:(await env.DB.prepare("SELECT id,content,category FROM memories WHERE (?='' OR content LIKE ? OR category LIKE ?) ORDER BY id DESC LIMIT 200").bind(q,like,like).all()).results})}
