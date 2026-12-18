@@ -1096,6 +1096,9 @@ ${skills.results.map((s) => `${s.name}: ${s.instructions}`).join("\n")}`;
 
   await env.DB.prepare("DELETE FROM pending WHERE created_at < ?").bind(Date.now() - 86400000).run();
   await env.DB.prepare("UPDATE improvement_proposals SET status='expired',updated_at=? WHERE status='awaiting_approval' AND created_at<?").bind(Date.now(),Date.now()-PENDING_TTL).run().catch(()=>{});
+  await env.DB.prepare("DELETE FROM agent_tasks WHERE created_at < ? AND status <> 'running'").bind(Date.now()-90*86400000).run().catch(()=>{});
+  await env.DB.prepare("DELETE FROM improvement_proposals WHERE status IN ('rejected','expired','failed') AND created_at < ?").bind(Date.now()-90*86400000).run().catch(()=>{});
+  await env.DB.prepare("DELETE FROM usage_daily WHERE day < date('now','-180 day')").run().catch(()=>{});
 
   await backupToGitHub(env).catch((e) => console.error("backup failed", e));
 
