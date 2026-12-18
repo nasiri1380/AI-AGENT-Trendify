@@ -1257,13 +1257,15 @@ async function handleCommand(env, chatId, text, msgId) {
 
     case "/improve": {
       const since = new Date(Date.now() - 14 * 86400000).toISOString().slice(0, 10);
-      const [usage, errors] = await Promise.all([
+      const [usage, errors, providerEvents] = await Promise.all([
         env.DB.prepare("SELECT model,SUM(requests) requests,SUM(ok) ok,SUM(fail) fail,SUM(ms_total) ms_total,MAX(ms_max) ms_max,SUM(prompt_tokens) prompt_tokens,SUM(completion_tokens) completion_tokens,SUM(total_tokens) total_tokens FROM usage_daily WHERE day>=? GROUP BY model ORDER BY requests DESC").bind(since).all(),
-        env.DB.prepare("SELECT content,created_at FROM messages WHERE role='assistant' AND (content LIKE '%AI_ERROR%' OR content LIKE '%خطای داخلی%' OR content LIKE '%ناموفق%') ORDER BY id DESC LIMIT 20").all()
+        env.DB.prepare("SELECT content,created_at FROM messages WHERE role='assistant' AND (content LIKE '%AI_ERROR%' OR content LIKE '%خطای داخلی%' OR content LIKE '%ناموفق%') ORDER BY id DESC LIMIT 20").all(),
+        env.DB.prepare("SELECT provider,model,COUNT(*) attempts,SUM(ok) ok,SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) fail,AVG(latency_ms) avg_ms,MAX(latency_ms) max_ms FROM provider_events WHERE ts>=? GROUP BY provider,model ORDER BY fail DESC,attempts DESC").bind(Date.now()-14*86400000).all()
       ]);
       const context = JSON.stringify({
         period_days:14,
         provider_usage:usage.results,
+        provider_attempts:providerEvents.results,
         recent_errors:(errors.results||[]).map(x=>({at:new Date(x.created_at).toISOString(),text:String(x.content).slice(0,500)}))
       });
       const independent = await toolDelegate(env,{role:"team",task:"گزارش سلامت و بهبود ایجنت را فقط بر اساس داده‌های زیر تهیه کن. سه نقش پژوهشگر، توسعه‌دهنده و بازبین را جداگانه اجرا کن. موارد پرتکرار، ریشه احتمالی، اولویت، آزمون پیشنهادی و ریسک را مشخص کن. هیچ تغییری را خودکار اعمال نکن. داده‌ها:\\n"+context});
