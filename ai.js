@@ -1489,7 +1489,9 @@ async function buildDeploy(env, a) {
   const code = typeof a.code === "string" ? a.code.trim() : "";
   if (!/^[a-f0-9]{32}$/.test(account)) return { error: "account_id باید ۳۲ کاراکتر هگز باشد. با GET /accounts پیدایش کن." };
   if (!/^[a-z0-9][a-z0-9-]{2,39}$/.test(name)) return { error: "نام Worker باید ۳ تا ۴۰ حرف کوچک انگلیسی/عدد/خط‌تیره باشد." };
-  if (env.SELF_WORKER_NAME && name === String(env.SELF_WORKER_NAME).toLowerCase()) return { error: "این نام، Worker خودِ ربات است و نباید بازنویسی شود." };
+  const selfWorkerName = String(env.SELF_WORKER_NAME || "").trim().toLowerCase()
+    .replace(/^https?:\/\//, "").split(/[./]/)[0];
+  if (selfWorkerName && name === selfWorkerName) return { error: "این نام، Worker خودِ ربات است و نباید بازنویسی شود." };
   if (!code) return { error: "کد Worker پیدا نشد؛ باید داخل بلوک ```js بعد از خط ابزار باشد." };
   if (code.length > 100000) return { error: "کد خیلی بزرگ است." };
   if (!/export\s+default/.test(code)) return { error: "کد باید یک Worker ماژولی با export default باشد." };
