@@ -2214,7 +2214,7 @@ async function execHttp(env, service, prep, approved) {
 // ==================== تأیید کاربر (دکمه‌ها) ====================
 
 async function requestImprovementApproval(env, chatId, tool) {
-  if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return {text:"برای ساخت Pull Request، اتصال GitHub در تنظیمات Worker لازم است.",markup:null};
+  if (!env.GITHUB_TOKEN) return {text:"برای ساخت Pull Request، توکن GitHub در Worker تنظیم نشده است.",markup:null};
   const title=String(tool.title||"").trim().slice(0,120);
   const summary=String(tool.summary||"").trim().slice(0,1600);
   const risk=String(tool.risk||"").trim().slice(0,1000);
@@ -2239,7 +2239,9 @@ async function requestImprovementApproval(env, chatId, tool) {
 }
 
 async function githubRepoRequest(env,path,init={}) {
-  const res=await fetch("https://api.github.com/repos/"+env.GITHUB_REPO+"/"+path,{
+  const codeRepo=String(env.CODE_REPO||"nasiri1380/AI-AGENT-Trendify");
+  if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(codeRepo))throw new Error("CODE_REPO نامعتبر است");
+  const res=await fetch("https://api.github.com/repos/"+codeRepo+"/"+path,{
     ...init,headers:{Authorization:"Bearer "+env.GITHUB_TOKEN,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"trendify-agent",...(init.headers||{})}
   });
   const raw=await res.text();let data={};try{data=raw?JSON.parse(raw):{}}catch{}
@@ -2270,6 +2272,7 @@ async function createImprovementPR(env, proposal) {
         content=content.replace(edit.find,()=>edit.replace);
       }
       if(content===original)continue;
+      if(content.length>900000)throw new Error("فایل پس از ویرایش از سقف پشتیبانی‌شده GitHub Contents بیشتر است: "+path);
       await githubRepoRequest(env,"contents/"+path.split("/").map(encodeURIComponent).join("/"),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:"agent improvement: "+proposal.title,content:b64enc(content),sha:current.sha,branch})});
       changed++;
     }
