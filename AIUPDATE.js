@@ -1109,6 +1109,27 @@ async function handleCommand(env, chatId, text, msgId) {
     case "/debug":
       return send(env, chatId, "آخرین خروجی خام یادگیری:\n\n" + ((await getSetting(env, "last_reflection")) || "(هنوز چیزی اجرا نشده)"));
 
+    case "/improve": {
+      const since = new Date(Date.now() - 14 * 86400000).toISOString().slice(0, 10);
+      const [usage, errors] = await Promise.all([
+        env.DB.prepare("SELECT model,SUM(requests) requests,SUM(ok) ok,SUM(fail) fail,SUM(ms_total) ms_total,MAX(ms_max) ms_max FROM usage_daily WHERE day>=? GROUP BY model ORDER BY requests DESC").bind(since).all(),
+        env.DB.prepare("SELECT content,created_at FROM messages WHERE role='assistant' AND (content LIKE '%AI_ERROR%' OR content LIKE '%خطای داخلی%' OR content LIKE '%ناموفق%') ORDER BY id DESC LIMIT 20").all()
+      ]);
+      const context = JSON.stringify({
+        period_days:14,
+        provider_usage:usage.results,
+        recent_errors:(errors.results||[]).map(x=>({at:new Date(x.created_at).toISOString(),text:String(x.content).slice(0,500)}))
+      });
+      const independent = await toolDelegate(env,{role:"team",task:"گزارش سلامت و بهبود ایجنت را فقط بر اساس داده‌های زیر تهیه کن. سه نقش پژوهشگر، توسعه‌دهنده و بازبین را جداگانه اجرا کن. موارد پرتکرار، ریشه احتمالی، اولویت، آزمون پیشنهادی و ریسک را مشخص کن. هیچ تغییری را خودکار اعمال نکن. داده‌ها:\\n"+context});
+      const report = await callAI(env,[
+        {role:"system",content:"تو مسئول جمع‌بندی گزارش بهبود یک AI Agent هستی. فقط بر اساس شواهد گزارش بده؛ موارد حدسی را صریحاً حدس بنام. اولویت‌ها و آزمون‌های قابل اجرا را کوتاه بنویس. هیچ ادعای اصلاح انجام‌شده نکن."},
+        {role:"user",content:independent}
+      ],{max_tokens:1200,temperature:0.2});
+      const finalText=isAIError(report)?independent:report;
+      await setSetting(env,"last_improvement_review",String(finalText).slice(0,12000));
+      return send(env,chatId,"🧰 گزارش خودارزیابی و پیشنهاد بهبود\\n\\n"+String(finalText).slice(0,3500));
+    }
+
     case "/backup": {
       const ok = await backupToGitHub(env).catch((e) => e.message);
       return send(env, chatId, ok === true ? "بکاپ در گیت‌هاب ذخیره شد ✅"
