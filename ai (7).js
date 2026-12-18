@@ -286,10 +286,10 @@ async function agentTurnInner(env, chatId, userText, died, image, file) {
       statusSent = true;
       await send(env, chatId, "⏳ نتیجه را گرفتم، دارم ادامه می‌دهم...").catch(() => {});
     }
-    const remainingMs = Math.max(5000, DEADLINE_MS - (Date.now() - started));
+    const remainingMs = Math.max(5000, DEADLINE_MS - (Date.now() - started) - 3000);
     raw = await callAI(env, messages, {
       max_tokens: 3500, trace,
-      timeout_ms: Math.min(12000, remainingMs)
+      timeout_ms: Math.min(20000, remainingMs)
     });
     if (isAIError(raw)) return { text: raw + "\n\nبنویس «ادامه بده» تا دوباره تلاش کنم." };
     raw = raw.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
@@ -1038,7 +1038,7 @@ async function callProvider(cfg, messages, opts, attempts) {
         break;
       }
       const ctl = new AbortController();
-      const timeoutMs = Math.max(5000, Math.min(12000, Number(opts.timeout_ms) || 10000));
+      const timeoutMs = Math.max(5000, Math.min(20000, Number(opts.timeout_ms) || 20000));
       const timer = setTimeout(() => ctl.abort("provider timeout"), timeoutMs);
       let res, text;
       try {
