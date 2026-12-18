@@ -5,10 +5,10 @@
 //  - شخصیت قفل‌شده (فقط با دستور /persona عوض می‌شود)
 //  - بکاپ گیت‌هاب، پاکسازی شبانه، گزارش هفتگی
 //
-//  Secrets:  TELEGRAM_TOKEN, AI_API_KEY, WEBHOOK_SECRET, VAULT_KEY, GITHUB_TOKEN, TAVILY_API_KEY (اختیاری)
+//  Secrets:  TELEGRAM_TOKEN, AI_API_KEY (Gemini fallback), WEBHOOK_SECRET, VAULT_KEY, GITHUB_TOKEN, TAVILY_API_KEY (اختیاری)
 //  فایل‌ها: txt/کد/csv/json، docx، pptx، xlsx (PDF هنوز نه)
-//  Vars:     AI_VISION (=1 برای مدل‌های بینا)، AI_API_URL, AI_MODEL, AI_REASONING_EFFORT (اختیاری)، AI_FALLBACK_URL/AI_FALLBACK_MODEL + Secret: AI_FALLBACK_KEY (اختیاری)، OWNER_ID, GITHUB_REPO, TIMEZONE (مثلاً Europe/Berlin), SELF_WORKER_NAME (نام همین ورکر)
-//  Binding:  DB (D1)
+//  Vars:     AI_PRIMARY_PROVIDER=workers_ai, AI_PRIMARY_MODEL (اختیاری)، AI_API_URL/AI_MODEL + AI_API_KEY برای Gemini fallback، AI_VISION=1، AI_REASONING_EFFORT=low، OWNER_ID, GITHUB_REPO, TIMEZONE, SELF_WORKER_NAME
+//  Bindings: AI (Workers AI), DB (D1)
 // ============================================================
 
 const HISTORY_LIMIT = 12;     // پیام‌های اخیر که به مدل داده می‌شود
@@ -977,16 +977,52 @@ async function handleCommand(env, chatId, text, msgId) {
 
 // ==================== توابع کمکی ====================
 
-// تماس با مدل: سرویس اصلی؛ اگر خطا داد (مثلاً سهمیه تمام شد) سرویس پشتیبان (اختیاری).
-// بعد از خطای اصلی، چند دقیقه مستقیم سراغ پشتیبان می‌رود تا هر پیام الکی منتظر مدل خراب نماند.
-let primarySkipUntil = 0;
+// Workers AI is primary; Gemini remains the emergency fallback.
+const WORKERS_AI_MODEL_DEFAULT = "@cf/qwen/qwen3.8-27b";
 const FALLBACK_VARS = ["AI_FALLBACK_URL", "AI_FALLBACK_KEY", "AI_FALLBACK_MODEL"];
 
 async function callAI(env, messages, opts = {}) {
+  const workersEnabled = env.AI_PRIMARY_PROVIDER === "workers_ai" &&
+    env.AI && typeof env.AI.run === "function";
+
+  if (workersEnabled) {
+    const skipPrimary = Date.now() < primarySkipUntil;
+    const primary = skipPrimary
+      ? `${AI_ERR} Workers AI temporarily cooling down after a recent provider failure`
+      : await callWorkersAI(env, messages, opts);
+    if (!isAIError(primary)) return primary;
+
+    // Gemini is also vision-capable: preserve image payloads during failover.
+    const geminiCfg = {
+      url: env.AI_API_URL, key: env.AI_API_KEY,
+      model: env.AI_MODEL, effort: env.AI_REASONING_EFFORT
+    };
+    const fb = await callProvider(geminiCfg, messages, opts, 1);
+    const cut = (x) => String(x).slice(AI_ERR.length + 1, AI_ERR.length + 220);
+
+    if (!isAIError(fb)) {
+      if (opts.trace) opts.trace.fallback = env.AI_MODEL || "Gemini";
+      if (!skipPrimary) {
+        primarySkipUntil = Date.now() + 180000;
+        await setSetting(env, "fallback_event", JSON.stringify({
+          ts: Date.now(), reason: cut(primary), provider: "workers_ai"
+        })).catch(() => {});
+      }
+      return fb;
+    }
+
+    if (skipPrimary) {
+      const retry = await callWorkersAI(env, messages, opts);
+      if (!isAIError(retry)) { primarySkipUntil = 0; return retry; }
+      return `${AI_ERR} Gemini fallback: ${cut(fb)} | Workers AI retry: ${cut(retry)}`;
+    }
+    return `${AI_ERR} Workers AI: ${cut(primary)} | Gemini fallback: ${cut(fb)}`;
+  }
+
+  // Legacy OpenAI-compatible path retained for rollback and older configurations.
   const primaryCfg = { url: env.AI_API_URL, key: env.AI_API_KEY, model: env.AI_MODEL, effort: env.AI_REASONING_EFFORT };
   const hasFb = FALLBACK_VARS.every((k) => !!env[k]);
   const skipPrimary = hasFb && Date.now() < primarySkipUntil;
-
   let primary = null;
   if (!skipPrimary) {
     primary = await callProvider(primaryCfg, messages, opts, 1);
@@ -994,7 +1030,6 @@ async function callAI(env, messages, opts = {}) {
   }
   if (!hasFb) return primary;
 
-  // مدل پشتیبان تصویر نمی‌فهمد
   const textOnly = messages.map((m) => Array.isArray(m.content)
     ? { ...m, content: m.content.filter((x) => x.type === "text").map((x) => x.text).join("\n") + "\n[تصویر حذف شد: مدل پشتیبان تصویر نمی‌فهمد]" }
     : m);
@@ -1003,7 +1038,6 @@ async function callAI(env, messages, opts = {}) {
     textOnly, opts, 1
   );
   const cut = (x) => String(x).slice(AI_ERR.length + 1, AI_ERR.length + 200);
-
   if (!isAIError(fb)) {
     if (opts.trace) opts.trace.fallback = env.AI_FALLBACK_MODEL;
     if (!skipPrimary) {
@@ -1012,14 +1046,49 @@ async function callAI(env, messages, opts = {}) {
     }
     return fb;
   }
-
-  // پشتیبان هم شکست خورد: اگر اصلی را رد کرده بودیم، یک بار آخر امتحانش کن
   if (skipPrimary) {
     const p2 = await callProvider(primaryCfg, messages, opts, 1);
     if (!isAIError(p2)) { primarySkipUntil = 0; return p2; }
     primary = p2;
   }
   return `${AI_ERR} اصلی: ${cut(primary)} | پشتیبان: ${cut(fb)}`;
+}
+
+async function callWorkersAI(env, messages, opts = {}) {
+  const model = env.AI_PRIMARY_MODEL || WORKERS_AI_MODEL_DEFAULT;
+  let timer;
+  try {
+    const inference = env.AI.run(model, {
+      messages,
+      temperature: opts.temperature ?? 0.7,
+      max_completion_tokens: opts.max_tokens ?? 1500,
+      reasoning_effort: env.AI_REASONING_EFFORT || "low"
+    });
+    const timeoutMs = Math.max(5000, Math.min(30000, Number(opts.timeout_ms) || 20000));
+    const result = await Promise.race([
+      inference,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Workers AI inference timeout")), timeoutMs);
+      })
+    ]);
+    const message = result?.choices?.[0]?.message;
+    const rawContent = message?.content ?? result?.response ?? result?.generated_text;
+    const content = typeof rawContent === "string"
+      ? rawContent
+      : Array.isArray(rawContent)
+        ? rawContent.map((part) => typeof part === "string" ? part : (part?.text || part?.content || "")).join("\n")
+        : "";
+    if (content.trim()) return content;
+    if (message?.tool_calls?.length) {
+      return `${AI_ERR} Workers AI returned native tool_calls without text; Trendify expects its ###TOOL### text protocol`;
+    }
+    return `${AI_ERR} Workers AI returned an empty or unsupported response`;
+  } catch (e) {
+    const message = String(e?.message || e);
+    return `${AI_ERR} Workers AI ${/timeout/i.test(message) ? "timeout" : "inference"}: ${message.slice(0, 260)}`;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function callProvider(cfg, messages, opts, attempts) {
