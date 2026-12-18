@@ -1391,10 +1391,16 @@ async function callAIInner(env, messages, opts = {}) {
     m.content.some((part) => part?.type === "image_url" || part?.type === "input_image"));
   const cut = (x) => String(x).slice(AI_ERR.length + 1, AI_ERR.length + 220);
   const failures = [];
+  const modelRows = await env.DB.prepare("SELECT provider,secret_enc,enabled FROM model_settings").all().catch(()=>({results:[]}));
+  const modelConfig = new Map((modelRows.results||[]).map(x=>[x.provider,x]));
+  const deepseekSetting=modelConfig.get("deepseek"), qwenSetting=modelConfig.get("qwen"), geminiSetting=modelConfig.get("gemini");
+  const deepseekKey=deepseekSetting?.secret_enc ? await decryptSecret(env,deepseekSetting.secret_enc).catch(()=>env.KAYA_API_KEY||"") : (env.KAYA_API_KEY||"");
+  const geminiKey=geminiSetting?.secret_enc ? await decryptSecret(env,geminiSetting.secret_enc).catch(()=>env.AI_API_KEY||"") : (env.AI_API_KEY||"");
+  const deepseekEnabled=deepseekSetting?.enabled!==0, qwenEnabled=qwenSetting?.enabled!==0, geminiEnabled=geminiSetting?.enabled!==0;
 
   // Ordered routing: DeepSeek (KayaAI) -> Workers AI/Qwen -> Gemini.
   // Image requests bypass KayaAI and use the vision-capable fallback chain.
-  if (!hasImage && env.KAYA_API_KEY) {
+  if (!hasImage && deepseekEnabled && deepseekKey) {
     if (Date.now() < kayaDeepSeekSkipUntil) {
       failures.push("DeepSeek در دوره توقف موقت است");
     } else {
@@ -1417,13 +1423,13 @@ async function callAIInner(env, messages, opts = {}) {
       failures.push("DeepSeek: " + cut(result));
       console.warn("KAYA_DEEPSEEK_FAILED; cooling down before fallback");
     }
-  } else if (!hasImage && !env.KAYA_API_KEY) {
-    failures.push("DeepSeek: کلید KayaAI تنظیم نشده است");
+  } else if (!hasImage && (!deepseekEnabled || !deepseekKey)) {
+    failures.push("DeepSeek: provider disabled or key missing");
   }
 
   // First fallback: Cloudflare Workers AI (Qwen).
   let workersError = null;
-  if (env.AI && typeof env.AI.run === "function") {
+  if (qwenEnabled && env.AI && typeof env.AI.run === "function") {
     if (Date.now() < primarySkipUntil) {
       workersError = `${AI_ERR} Workers AI temporarily cooling down after a recent provider failure`;
     } else {
@@ -1440,13 +1446,13 @@ async function callAIInner(env, messages, opts = {}) {
     }
     failures.push("Workers AI/Qwen: " + cut(workersError));
   } else {
-    failures.push("Workers AI/Qwen: binding در دسترس نیست");
+    failures.push("Workers AI/Qwen: provider disabled or binding unavailable");
   }
 
   // Second fallback: Gemini.
   const geminiCfg = {
     url: env.AI_API_URL,
-    key: env.AI_API_KEY,
+    key: geminiEnabled ? geminiKey : "",
     model: env.AI_MODEL,
     effort: env.AI_REASONING_EFFORT
   };
@@ -1834,7 +1840,7 @@ nav{display:flex;flex-wrap:wrap;gap:4px}#msg{color:#fbbf24;min-height:20px}
 </head><body>
 <h2>🎛 داشبورد ایجنت</h2><p id="status">در حال اتصال امن…</p>
 <nav id="nav">
-<button data-view="home">نمای کلی</button><button data-view="memory">حافظه</button>
+<button data-view="home">نمای کلی</button><button data-view="models">مدل‌ها</button><button data-view="memory">حافظه</button>
 <button data-view="skills">مهارت‌ها</button><button data-view="services">سرویس‌ها</button>
 <button data-view="settings">تنظیمات</button><button data-view="audit">گزارش</button>
 <button data-view="usage">آمار مصرف</button><button data-view="automations">اتوماسیون</button><button data-view="agents">تیم تخصصی</button><button data-view="improvements">بهبودها</button>
@@ -1859,7 +1865,10 @@ async function go(view){
   try{
     note("");
     let r,html="";
-    if(view==="home"){
+    if(view==="models"){
+      r=await api("models");
+      html="<section><b>ترتیب ثابت مسیریابی مدل‌ها</b><p>DeepSeek اصلی ← Qwen پشتیبان اول ← Gemini پشتیبان دوم</p><small>تعویض مدل اصلی و ترتیب مسیریابی از این پنل قفل است؛ فقط کلیدهای جایگزین و فعال/غیرفعال‌سازی مدیریت می‌شوند.</small></section>"+r.items.map(x=>"<section><b>"+esc(x.name)+"</b> · "+esc(x.role)+"<p>مدل: "+esc(x.model)+"<br>وضعیت: "+(x.enabled?"فعال":"غیرفعال")+" · کلید: "+(x.keyConfigured?"تنظیم شده":"تنظیم نشده")+" · منبع: "+esc(x.keySource)+"</p>"+(x.id!=="qwen"?"<input type='password' id='model-key-"+x.id+"' autocomplete='new-password' placeholder='کلید جدید (برای تغییر وارد کن)'>":"")+"<label><input type='checkbox' id='model-enabled-"+x.id+"' "+(x.enabled?"checked":"")+"> فعال باشد</label><button data-action='save-model' data-id='"+x.id+"'>ذخیره</button>"+(x.id!=="qwen"?"<button data-action='clear-model-key' data-id='"+x.id+"'>حذف کلید رمزنگاری‌شده</button>":"")+"</section>").join("");
+    }else if(view==="home"){
       r=await api("state");
       html="<section>پیام‌ها: "+r.messages+"<br>حافظه: "+r.memories+"<br>مهارت‌ها: "+r.skills+"<br>سرویس‌ها: "+r.services+
         "<hr>مدل اصلی: "+esc(r.model)+"<br>ارائه‌دهنده: "+esc(r.provider)+"<br>پشتیبان: "+esc(r.fallbacks)+
@@ -1931,6 +1940,8 @@ async function act(action,button){
     else if(action==="run-automation"){await api("automations/"+button.dataset.id+"/run","POST",{});note("اجرای اتوماسیون در صف قرار گرفت؛ حداکثر تا ۵ دقیقه دیگر شروع می‌شود")}
     else if(action==="toggle-automation"){await api("automations/"+button.dataset.id+"/toggle","POST",{});await go("automations")}
     else if(action==="delete-automation"){if(!confirm("این اتوماسیون حذف شود؟"))return;await api("automations/"+button.dataset.id,"DELETE");await go("automations")}
+    else if(action==="save-model"){const id=button.dataset.id;const keyInput=$("model-key-"+id);await api("models/"+id,"POST",{enabled:$("model-enabled-"+id).checked,...(keyInput&&keyInput.value?{key:keyInput.value}:{})});await go("models");note("تنظیمات مدل ذخیره شد")}
+    else if(action==="clear-model-key"){const id=button.dataset.id;if(!confirm("کلید رمزنگاری‌شده حذف شود؟ اگر کلید محیطی وجود داشته باشد همچنان استفاده می‌شود."))return;await api("models/"+id,"POST",{clear_key:true,enabled:$("model-enabled-"+id).checked});await go("models");note("کلید رمزنگاری‌شده حذف شد")}
     else if(action==="test"){const result=await api("test","POST",{});note(result.text+" · "+result.ms+"ms")}
   }catch(error){note(error.message)}
   finally{if(button)button.disabled=false}
@@ -2035,6 +2046,9 @@ x=p.match(/^automations\/([a-f0-9]+)\/run$/);if(m==="POST"&&x){const r=await env
 x=p.match(/^automations\/([a-f0-9]+)$/);if(m==="POST"&&x){const name=String(b.name||"").trim().slice(0,80),prompt=String(b.prompt||"").trim().slice(0,3000),schedule=String(b.schedule||"").trim(),maxRetries=Math.max(1,Math.min(10,parseInt(b.max_retries,10)||3));const next=nextAutomationRun(schedule,Date.now()-60000,env.TIMEZONE||"UTC");if(!name||!prompt||!next)return bad("نام، دستور و زمان‌بندی معتبر لازم است");const r=await env.DB.prepare("UPDATE automations SET name=?,prompt=?,schedule=?,next_run=?,max_retries=?,retries=0 WHERE id=?").bind(name,prompt,schedule,next,maxRetries,x[1]).run();if(!(r.meta?.changes>0))return bad("اتوماسیون پیدا نشد",404);return dashJSON({ok:true,next_run:next})}
 x=p.match(/^automations\/([a-f0-9]+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM automations WHERE id=?").bind(x[1]).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="usage"){const since=new Date(Date.now()-13*86400000).toISOString().slice(0,10);const rows=(await env.DB.prepare("SELECT day,model,requests,ok,fail,ms_total,ms_max,prompt_tokens,completion_tokens,total_tokens FROM usage_daily WHERE day>=? ORDER BY day DESC,requests DESC LIMIT 80").bind(since).all()).results;const totals=rows.reduce((a,x)=>({requests:a.requests+x.requests,ok:a.ok+x.ok,fail:a.fail+x.fail,ms_total:a.ms_total+x.ms_total,prompt_tokens:a.prompt_tokens+x.prompt_tokens,completion_tokens:a.completion_tokens+x.completion_tokens,total_tokens:a.total_tokens+x.total_tokens}),{requests:0,ok:0,fail:0,ms_total:0,prompt_tokens:0,completion_tokens:0,total_tokens:0});return dashJSON({items:rows,totals})}
+if(m==="GET"&&p==="models"){const rows=await env.DB.prepare("SELECT provider,secret_enc,enabled FROM model_settings").all();const map=new Map((rows.results||[]).map(x=>[x.provider,x]));const item=(id,name,role,model,key)=>{const x=map.get(id);return {id,name,role,model,enabled:x?.enabled!==0,keyConfigured:!!(x?.secret_enc||key),keySource:x?.secret_enc?"vault":key?"environment":"missing"}};return dashJSON({locked:true,route:["deepseek","qwen","gemini"],items:[item("deepseek","DeepSeek / KayaAI","اصلی",env.KAYA_MODEL||KAYA_MODEL_DEFAULT,env.KAYA_API_KEY),item("qwen","Workers AI / Qwen","پشتیبان اول",env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,!!env.AI),item("gemini","Google Gemini","پشتیبان دوم",env.AI_MODEL||"gemini",env.AI_API_KEY)]})}
+x=p.match(/^models\/(deepseek|qwen|gemini)$/);if(m==="POST"&&x){const provider=x[1],key=typeof b.key==="string"?b.key.trim():"",enabled=b.enabled===undefined?1:(b.enabled?1:0);if(key&&provider==="qwen")return bad("Qwen از binding داخلی Workers AI استفاده می‌کند و کلید جداگانه ندارد");if(key&&!env.VAULT_KEY)return bad("VAULT_KEY برای رمزنگاری کلید لازم است",503);const current=await env.DB.prepare("SELECT secret_enc FROM model_settings WHERE provider=?").bind(provider).first();let secret=current?.secret_enc||null;if(b.clear_key===true)secret=null;else if(key)secret=await encryptSecret(env,key);await env.DB.prepare("INSERT INTO model_settings(provider,secret_enc,enabled,updated_at) VALUES(?,?,?,?) ON CONFLICT(provider) DO UPDATE SET secret_enc=excluded.secret_enc,enabled=excluded.enabled,updated_at=excluded.updated_at").bind(provider,secret,enabled,Date.now()).run();return dashJSON({ok:true,provider,enabled,keyOverrideConfigured:!!secret})}
+x=p.match(/^models\/(deepseek|qwen|gemini)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM model_settings WHERE provider=?").bind(x[1]).run();return dashJSON({ok:true,provider:x[1],note:"تنظیمات رمزنگاری‌شده حذف شد؛ تنظیمات محیطی در صورت وجود دوباره اعمال می‌شوند."})}
 if(m==="GET"&&p==="agents"){const [tasks,memories]=await Promise.all([env.DB.prepare("SELECT id,parent_id,role,task,status,result,model,created_at,updated_at FROM agent_tasks ORDER BY created_at DESC LIMIT 50").all(),env.DB.prepare("SELECT role,content,updated_at FROM agent_memories ORDER BY role").all()]);return dashJSON({tasks:tasks.results,memories:memories.results})}
 if(m==="GET"&&p==="improvements")return dashJSON({items:(await env.DB.prepare("SELECT id,title,summary,risk,test_plan,status,pr_url,pr_number,created_at,updated_at FROM improvement_proposals ORDER BY created_at DESC LIMIT 50").all()).results});
 if(m==="GET"&&p==="audit")return dashJSON({items:(await env.DB.prepare("SELECT ts,service,method,url,status,approved FROM audit ORDER BY id DESC LIMIT 50").all()).results});if(m==="POST"&&p==="backup"){const v=await backupToGitHub(env);if(v===false)return bad("GitHub تنظیم نشده",503);return dashJSON({ok:true})}if(m==="POST"&&p==="restore")return dashJSON({ok:true,result:await restoreFromGitHub(env)});if(m==="POST"&&p==="test"){const t=Date.now(),v=await callAI(env,[{role:"user",content:"فقط OK بنویس."}],{max_tokens:32,temperature:0});return dashJSON({ok:!isAIError(v),text:String(v).slice(0,250),ms:Date.now()-t})}return bad("مسیر پیدا نشد",404)}catch(e){console.error("dashboard api",e);return bad("خطای داخلی",500)}}
@@ -2059,7 +2073,8 @@ async function ensureSchema(env) {
     q("CREATE TABLE IF NOT EXISTS agent_tasks (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL, role TEXT NOT NULL, task TEXT NOT NULL, status TEXT NOT NULL, result TEXT, model TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"),
     q("CREATE INDEX IF NOT EXISTS idx_agent_tasks_created ON agent_tasks(created_at)"),
     q("CREATE TABLE IF NOT EXISTS agent_memories (role TEXT PRIMARY KEY, content TEXT NOT NULL, updated_at INTEGER NOT NULL)"),
-    q("CREATE TABLE IF NOT EXISTS improvement_proposals (id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT NOT NULL, risk TEXT NOT NULL, test_plan TEXT NOT NULL, files_json TEXT NOT NULL, status TEXT NOT NULL, pr_url TEXT, pr_number INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)")
+    q("CREATE TABLE IF NOT EXISTS improvement_proposals (id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT NOT NULL, risk TEXT NOT NULL, test_plan TEXT NOT NULL, files_json TEXT NOT NULL, status TEXT NOT NULL, pr_url TEXT, pr_number INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"),
+    q("CREATE TABLE IF NOT EXISTS model_settings (provider TEXT PRIMARY KEY, secret_enc TEXT, enabled INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL)")
   ]);
   // Backward-compatible migration for databases created before memory categories.
   const memoryColumns = await env.DB.prepare("PRAGMA table_info(memories)").all();
