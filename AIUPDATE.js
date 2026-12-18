@@ -88,6 +88,7 @@ export default {
 
     let notifyChat = null;
     let claimedUpdateId = null;
+    let handlerFailed = false;
     try {
       await ensureSchema(env);
       const payload = await request.json();
@@ -159,6 +160,7 @@ export default {
       );
       await send(env, chatId, out.text, out.markup);
     } catch (err) {
+      handlerFailed = true;
       console.error(err);
       // Allow Telegram to retry after a failed handler; successful updates remain claimed.
       if (claimedUpdateId !== null) {
@@ -169,7 +171,7 @@ export default {
         await send(env, notifyChat, `⚠️ خطای داخلی: ${String((err && err.message) || err).slice(0, 300)}\nدوباره امتحان کن یا کار را کوچک‌تر کن.`).catch(() => {});
       }
     }
-    return new Response("OK", { status: 200 });
+    return new Response(handlerFailed ? "Retry" : "OK", { status: handlerFailed ? 500 : 200 });
   },
 
   async scheduled(event, env, ctx) {
