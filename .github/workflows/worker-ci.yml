@@ -1,0 +1,23 @@
+name: Trendify Worker validation
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  validate-worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Validate Worker module syntax
+        run: node --check --input-type=module < ai.js
+      - name: Ensure canonical and mirror files are byte-identical
+        run: |
+          cmp -s ai.js AIUPDATE.js
+          cmp -s ai.js "ai (7).js"
+      - name: Check whitespace errors
+        run: git diff --check
