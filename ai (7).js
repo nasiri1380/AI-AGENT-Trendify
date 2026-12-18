@@ -608,8 +608,15 @@ async function toolBrowserSession(env, chatId, t, d, account, cred, secret) {
     const host=url.hostname.toLowerCase();
     const created=await request("/accounts/"+account+"/browser-rendering/devtools/browser?keep_alive=600000&targets=true","POST",{guardrails:{allowedDomains:[host,"*."+host]}});
     if(created.error)return "ساخت نشست مرورگر ناموفق بود: "+created.error;
-    const id=created.data.sessionId,target=(created.data.targets||[]).find(x=>x.type==="page")||(created.data.targets||[])[0];
-    if(!id||!target?.id)return "Cloudflare نشست ساخت اما شناسه صفحه برنگرداند.";
+    const id=created.data.sessionId;
+    if(!id)return "Cloudflare نشست ساخت اما شناسه نشست برنگرداند.";
+    let targets=Array.isArray(created.data.targets)?created.data.targets:null;
+    if(!targets){
+      const listed=await request("/accounts/"+account+"/browser-rendering/devtools/browser/"+id+"/json/list","GET");
+      targets=Array.isArray(listed.data)?listed.data:[];
+    }
+    const target=targets.find(x=>x.type==="page")||targets[0];
+    if(!target?.id){await request("/accounts/"+account+"/browser-rendering/devtools/browser/"+id,"DELETE");return "نشست ساخته شد اما صفحه‌ای برای کنترل پیدا نشد.";}
     session={id,targetId:target.id,host,createdAt:Date.now()};
     await setSetting(env,key,JSON.stringify(session));
     const code='async ({page}) => { await page.goto('+JSON.stringify(url.href)+',{waitUntil:"domcontentloaded",timeout:25000}); return {title:await page.title(),url:page.url(),text:(await page.locator("body").innerText().catch(()=> "")).slice(0,8500)}; }';
