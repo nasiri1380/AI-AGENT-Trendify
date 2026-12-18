@@ -34,7 +34,7 @@
 ## نحوه‌ی کار
 
 ```
-تلگرام ──webhook──▶ Cloudflare Worker ──▶ مدل هوش مصنوعی (TokenHarbor / Groq / ...)
+تلگرام ──webhook──▶ Cloudflare Worker ──▶ Workers AI (Qwen 3.8 27B) ──▶ Gemini fallback
                          │
                          ├──▶ D1  (حافظه، اسکیل‌ها، تاریخچه، توکن‌های رمزنگاری‌شده، لاگ کارها)
                          ├──▶ ابزارها (جستجوی وب، خواندن صفحه، API سرویس‌ها، دیپلوی Worker)
@@ -51,7 +51,7 @@
 |---|---|
 | اکانت تلگرام | برای ساخت ربات و گفتگو |
 | اکانت Cloudflare | رایگان، [cloudflare.com](https://cloudflare.com) |
-| کلید API مدل زبانی | [TokenHarbor](https://tokenharbor.ai) (مدل‌های `:free` دارد) یا [Groq](https://console.groq.com) یا هر سرویس سازگار با OpenAI |
+| Cloudflare Workers AI | Binding داخلی `AI` در Worker؛ بدون API Key جداگانه |
 | اکانت GitHub | *اختیاری*، فقط برای بکاپ خودکار |
 | کلید Tavily | *اختیاری*، برای جستجوی وب بهتر ([tavily.com](https://tavily.com)، ۱۰۰۰ جستجوی رایگان در ماه) |
 
@@ -67,11 +67,11 @@
 2. یک اسم و یک یوزرنیم (که به `bot` ختم شود) بده
 3. توکنی که می‌دهد (شبیه `123456789:AAH...`) را کپی کن؛ این **`TELEGRAM_TOKEN`** است
 
-### ۲) گرفتن کلید مدل زبانی
+### ۲) فعال‌کردن Workers AI
 
-از سایت سرویس مدل (TokenHarbor یا Groq) ثبت‌نام کن و یک API Key بساز. این **`AI_API_KEY`** است.
+در Worker از مسیر **Settings ← Bindings ← Add ← Workers AI** یک binding بساز و نام متغیر را دقیقاً **`AI`** بگذار. مدل اصلی `@cf/qwen/qwen3.8-27b` از همین binding اجرا می‌شود و به کلید API جداگانه نیاز ندارد.
 
-> اگر TokenHarbor استفاده می‌کنی: مدل‌های رایگان را باید در داشبورد خودش فعال کنی و سهمیه‌ی رایگان روی یک بازه‌ی ۷ روزه‌ی غلتان حساب می‌شود.
+برای پشتیبان اضطراری، Gemini AI Studio را فعال نگه دار و کلید آن را در Secret با نام **`AI_API_KEY`** قرار بده.
 
 ### ۳) ساخت دیتابیس D1
 
@@ -87,9 +87,12 @@
 3. **Edit code** ← کل کد پیش‌فرض را پاک کن ← محتوای فایل `ai.js` را جایگزین کن ← **Deploy**
 4. آدرس ورکر را کپی کن (مثلاً `https://ai-agent.yourname.workers.dev`). این **`WORKER_URL`** است
 
-### ۵) وصل کردن دیتابیس به Worker
+### ۵) وصل‌کردن سرویس‌ها به Worker
 
-**Settings** ← **Bindings** ← **Add** ← **D1 database**
+در **Settings ← Bindings** دو binding داشته باش:
+
+- **Workers AI** با Variable name دقیقاً `AI`
+- **D1 database** با Variable name دقیقاً `DB`
 
 - Variable name: دقیقاً `DB` (حروف بزرگ)
 - Database: `agent-db`
@@ -155,10 +158,12 @@ Worker ← **Settings** ← **Trigger Events** ← **Cron Triggers** ← **Add**
 | نام | نوع | مقدار | توضیح |
 |---|---|---|---|
 | `TELEGRAM_TOKEN` | Secret | توکن BotFather | شناسه‌ی ربات |
-| `AI_API_KEY` | Secret | کلید سرویس مدل | |
+| `AI_API_KEY` | Secret | کلید Gemini AI Studio | پشتیبان اضطراری؛ مدل اصلی Workers AI به این کلید نیاز ندارد |
 | `WEBHOOK_SECRET` | Secret | یک رشته‌ی تصادفی (فقط `A-Z a-z 0-9 _ -`) | جلوگیری از درخواست‌های جعلی به ورکر. باید با `secret_token` در لینک وب‌هوک **یکی** باشد |
-| `AI_API_URL` | Text | `https://tokenharbor.ai/v1/chat/completions` | آدرس کامل endpoint چت |
-| `AI_MODEL` | Text | `deepseek-v4.1-flash:free` | نام مدل |
+| `AI_PRIMARY_PROVIDER` | Text | `workers_ai` | انتخاب Workers AI به‌عنوان مدل اصلی |
+| `AI_PRIMARY_MODEL` | Text | `@cf/qwen/qwen3.8-27b` | مدل اصلی متن/تصویر/Agent |
+| `AI_API_URL` | Text | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` | endpoint پشتیبان Gemini |
+| `AI_MODEL` | Text | `gemini-3.5-flash` | مدل پشتیبان Gemini |
 | `OWNER_ID` | Text | آیدی عددی چت تو | فقط این شخص اجازه‌ی استفاده دارد |
 | `DB` | **Binding** (D1) | `agent-db` | از بخش Bindings، نه Variables |
 
@@ -180,21 +185,22 @@ head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40
 |---|---|---|---|
 | `TIMEZONE` | Text | مثلاً `Europe/Berlin` یا `Asia/Tehran` | تاریخ و ساعت درست (میلادی و شمسی) برای ربات. پیش‌فرض: UTC |
 | `TAVILY_API_KEY` | Secret | کلید Tavily | جستجوی وب با سهمیه‌ی بیشتر. بدون آن هم جستجو کار می‌کند ولی محدودتر |
-| `AI_VISION` | Text | `1` | فعال‌کردن خواندن عکس و اسکرین‌شات. فقط وقتی بگذار که مدل اصلی تصویر می‌فهمد (مثل `gemini-3.5-flash`). مدل‌های متنی خطا می‌دهند |
-| `AI_REASONING_EFFORT` | Text | `low` | فقط برای مدل‌هایی که «فکر کردن» دارند (مثل Gemini 3.x): سرعت را بالا می‌برد. اگر سرویس شما نمی‌شناسد، اضافه نکن |
+| `AI_VISION` | Text | `1` | فعال‌کردن تحلیل تصویر؛ Qwen 3.8 27B و Gemini هر دو vision دارند |
+| `AI_REASONING_EFFORT` | Text | `low` | سطح reasoning مدل Workers AI و پشتیبان |
 | `AI_FALLBACK_URL` | Text | آدرس endpoint یک سرویس دوم | اگر سرویس اصلی خطا داد (مثلاً سهمیه تمام شد)، خودکار سراغ این می‌رود و ۳ دقیقه مستقیم از همین استفاده می‌کند. **هر سه متغیر `AI_FALLBACK_*` باید تنظیم باشند، وگرنه پشتیبان بی‌صدا غیرفعال است**؛ با `/model` وضعیتش را ببین. پاسخ‌های پشتیبان با علامت ↩️ مشخص می‌شوند |
 | `AI_FALLBACK_MODEL` | Text | نام مدل سرویس دوم | |
 | `AI_FALLBACK_KEY` | Secret | کلید سرویس دوم | |
 | `GITHUB_TOKEN` | Secret | توکن Fine-grained گیت‌هاب | برای بکاپ خودکار (دسترسی Contents: Read and write فقط روی ریپوی بکاپ) |
 | `GITHUB_REPO` | Text | `username/agent-backup` | ریپوی **خصوصی** بکاپ (باید حداقل یک فایل مثل README داشته باشد) |
 
-### نمونه‌ی سرویس‌های مدل
+### معماری مدل‌ها
 
-| سرویس | `AI_API_URL` | `AI_MODEL` |
-|---|---|---|
-| TokenHarbor (رایگان) | `https://tokenharbor.ai/v1/chat/completions` | `deepseek-v4.1-flash:free` |
-| Google Gemini (AI Studio) | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` | `gemini-3.5-flash` |
-| Groq | `https://api.groq.com/openai/v1/chat/completions` | `llama-3.3-70b-versatile` (یا هر مدلی که در کنسول Groq هست) |
+| نقش | مقدار |
+|---|---|
+| مدل اصلی | Workers AI: `@cf/qwen/qwen3.8-27b` |
+| پشتیبان اضطراری | Gemini AI Studio: `gemini-3.5-flash` |
+
+در صورت خطای Workers AI، ربات تا سه دقیقه از Gemini استفاده می‌کند و سپس دوباره مدل اصلی را آزمایش می‌کند.
 
 ### معادل `wrangler.toml` (اگر با CLI کار می‌کنی)
 
@@ -210,6 +216,9 @@ OWNER_ID = "123456789"
 TIMEZONE = "Europe/Berlin"
 SELF_WORKER_NAME = "ai-agent"
 GITHUB_REPO = "username/agent-backup"
+
+[ai]
+binding = "AI"
 
 [[d1_databases]]
 binding = "DB"
