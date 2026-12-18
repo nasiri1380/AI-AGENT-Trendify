@@ -7,8 +7,8 @@
 //
 //  Secrets:  TELEGRAM_TOKEN, AI_API_KEY, WEBHOOK_SECRET, VAULT_KEY, GITHUB_TOKEN, TAVILY_API_KEY (اختیاری)
 //  فایل‌ها: txt/کد/csv/json، docx، pptx، xlsx (PDF هنوز نه)
-//  Vars:     AI_VISION (=1 برای مدل‌های بینا)، AI_API_URL, AI_MODEL, AI_REASONING_EFFORT (اختیاری)، AI_FALLBACK_URL/AI_FALLBACK_MODEL + Secret: AI_FALLBACK_KEY (اختیاری)، OWNER_ID, GITHUB_REPO, TIMEZONE (مثلاً Europe/Berlin), SELF_WORKER_NAME (نام همین ورکر)
-//  Binding:  DB (D1)
+//  Vars:     AI_PROVIDER=workers، AI_WORKERS_MODEL (اختیاری)، AI_REASONING_EFFORT؛ AI_API_URL/AI_MODEL و Secret: AI_API_KEY برای Gemini fallback
+//  Binding:  DB (D1), AI (Workers AI)
 // ============================================================
 
 const HISTORY_LIMIT = 12;     // پیام‌های اخیر که به مدل داده می‌شود
@@ -133,8 +133,9 @@ export default {
 
       let image = null;
       if (isImageMsg) {
-        if (!env.AI_VISION) {
-          await send(env, chatId, "تصویر را دریافت کردم ولی مدل فعلی تصویر نمی‌فهمد. با یک مدل بینا (مثل gemini-3.5-flash) متغیر AI_VISION=1 را بگذار.");
+        const workersVision = env.AI_PROVIDER === "workers" && !!env.AI && typeof env.AI.run === "function";
+        if (!workersVision && !env.AI_VISION) {
+          await send(env, chatId, "تصویر را دریافت کردم ولی بینایی فعال نیست. برای Workers AI، Binding با نام AI و AI_PROVIDER=workers لازم است؛ برای مدل‌های دیگر AI_VISION=1 را بگذار.");
           return new Response("OK");
         }
         image = await fetchTelegramImage(env, msg);
@@ -913,12 +914,21 @@ async function handleCommand(env, chatId, text, msgId) {
 
     case "/model": {
       const host = (u) => { try { return new URL(u).host; } catch { return u || "؟"; } };
+      const workersPrimary = env.AI_PROVIDER === "workers";
       const missing = FALLBACK_VARS.filter((k) => !env[k]);
-      let t = `🧠 مدل اصلی: ${env.AI_MODEL || "؟"} @ ${host(env.AI_API_URL)}\n`;
-      t += missing.length === 3 ? "↩️ پشتیبان: تنظیم نشده\n"
-        : missing.length ? `↩️ پشتیبان: ناقص ❌ و غیرفعال. این متغیرها دیده نشدند: ${missing.join("، ")}\n(اسم‌ها باید دقیقاً همین‌ها باشند و بعد از افزودن Deploy بزنی)\n`
-        : `↩️ پشتیبان: ${env.AI_FALLBACK_MODEL} @ ${host(env.AI_FALLBACK_URL)} ✅ فعال\n`;
-      t += `👁 بینایی (AI_VISION): ${env.AI_VISION ? "روشن" : "خاموش"}\n`;
+      const legacyReady = !!(env.AI_API_URL && env.AI_API_KEY && env.AI_MODEL);
+      let t = workersPrimary
+        ? `🧠 مدل اصلی: Cloudflare Workers AI · ${env.AI_WORKERS_MODEL || "@cf/qwen/qwen3.8-27b"}\n`
+        : `🧠 مدل اصلی: ${env.AI_MODEL || "؟"} @ ${host(env.AI_API_URL)}\n`;
+      if (workersPrimary) {
+        t += legacyReady ? `↩️ پشتیبان اضطراری: ${env.AI_MODEL} @ ${host(env.AI_API_URL)} ✅ فعال\n` : "↩️ پشتیبان اضطراری Gemini: تنظیم نشده\n";
+      } else {
+        t += missing.length === 3 ? "↩️ پشتیبان: تنظیم نشده\n"
+          : missing.length ? `↩️ پشتیبان: ناقص ❌ و غیرفعال. این متغیرها دیده نشدند: ${missing.join("، ")}\n(اسم‌ها باید دقیقاً همین‌ها باشند و بعد از افزودن Deploy بزنی)\n`
+          : `↩️ پشتیبان: ${env.AI_FALLBACK_MODEL} @ ${host(env.AI_FALLBACK_URL)} ✅ فعال\n`;
+      }
+      const visionOn = workersPrimary ? !!(env.AI && typeof env.AI.run === "function") : !!env.AI_VISION;
+      t += `👁 بینایی: ${visionOn ? "روشن" : "خاموش"}\n`;
       let ev = null;
       try { ev = JSON.parse((await getSetting(env, "fallback_event")) || "null"); } catch {}
       t += ev ? `\nآخرین بار که پشتیبان وارد شد: ${Math.round((Date.now() - ev.ts) / 60000)} دقیقه پیش\nدلیل خطای اصلی: ${ev.reason}\n` : "\nتا حالا پشتیبان لازم نشده است.\n";
@@ -929,12 +939,17 @@ async function handleCommand(env, chatId, text, msgId) {
           const r = await callProvider(cfg, [{ role: "user", content: "فقط کلمه‌ی OK را بنویس." }], { max_tokens: 300, temperature: 0 }, 1);
           return isAIError(r) ? `❌ ${String(r).slice(AI_ERR.length + 1, AI_ERR.length + 160)}` : `✅ پاسخ داد (${((Date.now() - t0) / 1000).toFixed(1)} ثانیه)`;
         };
-        t += `\n🔬 تست زنده:\nاصلی: ${await probe({ url: env.AI_API_URL, key: env.AI_API_KEY, model: env.AI_MODEL, effort: env.AI_REASONING_EFFORT })}\n`;
-        t += missing.length === 0
-          ? `پشتیبان: ${await probe({ url: env.AI_FALLBACK_URL, key: env.AI_FALLBACK_KEY, model: env.AI_FALLBACK_MODEL })}\n`
-          : "پشتیبان: (تنظیم نشده/ناقص)\n";
+        const probeWorkers = async () => {
+          const t0 = Date.now();
+          const r = await callWorkersAI(env, [{ role: "user", content: "فقط کلمه‌ی OK را بنویس." }], { max_tokens: 300, temperature: 0, timeout_ms: 20000 });
+          return isAIError(r) ? `❌ ${String(r).slice(AI_ERR.length + 1, AI_ERR.length + 160)}` : `✅ پاسخ داد (${((Date.now() - t0) / 1000).toFixed(1)} ثانیه)`;
+        };
+        t += `\n🔬 تست زنده:\nاصلی: ${workersPrimary ? await probeWorkers() : await probe({ url: env.AI_API_URL, key: env.AI_API_KEY, model: env.AI_MODEL, effort: env.AI_REASONING_EFFORT })}\n`;
+        t += workersPrimary
+          ? (legacyReady ? `پشتیبان Gemini: ${await probe({ url: env.AI_API_URL, key: env.AI_API_KEY, model: env.AI_MODEL, effort: env.AI_REASONING_EFFORT })}\n` : "پشتیبان Gemini: (تنظیم نشده)\n")
+          : (missing.length === 0 ? `پشتیبان: ${await probe({ url: env.AI_FALLBACK_URL, key: env.AI_FALLBACK_KEY, model: env.AI_FALLBACK_MODEL })}\n` : "پشتیبان: (تنظیم نشده/ناقص)\n");
       } else {
-        t += "\nبرای تست زنده‌ی هر دو مدل: /model test";
+        t += "\nبرای تست زنده‌ی مدل اصلی و پشتیبان: /model test";
       }
       return send(env, chatId, t);
     }
@@ -984,28 +999,29 @@ const FALLBACK_VARS = ["AI_FALLBACK_URL", "AI_FALLBACK_KEY", "AI_FALLBACK_MODEL"
 
 async function callAI(env, messages, opts = {}) {
   const primaryCfg = { url: env.AI_API_URL, key: env.AI_API_KEY, model: env.AI_MODEL, effort: env.AI_REASONING_EFFORT };
-  const hasFb = FALLBACK_VARS.every((k) => !!env[k]);
+  const workersPrimary = env.AI_PROVIDER === "workers";
+  const legacyReady = !!(primaryCfg.url && primaryCfg.key && primaryCfg.model);
+  const hasFb = workersPrimary ? legacyReady : FALLBACK_VARS.every((k) => !!env[k]);
   const skipPrimary = hasFb && Date.now() < primarySkipUntil;
+  const runPrimary = () => workersPrimary ? callWorkersAI(env, messages, opts) : callProvider(primaryCfg, messages, opts, 1);
 
   let primary = null;
   if (!skipPrimary) {
-    primary = await callProvider(primaryCfg, messages, opts, 1);
+    primary = await runPrimary();
     if (!isAIError(primary)) return primary;
   }
   if (!hasFb) return primary;
 
-  // مدل پشتیبان تصویر نمی‌فهمد
-  const textOnly = messages.map((m) => Array.isArray(m.content)
+  const fallbackMessages = workersPrimary ? messages : messages.map((m) => Array.isArray(m.content)
     ? { ...m, content: m.content.filter((x) => x.type === "text").map((x) => x.text).join("\n") + "\n[تصویر حذف شد: مدل پشتیبان تصویر نمی‌فهمد]" }
     : m);
-  const fb = await callProvider(
-    { url: env.AI_FALLBACK_URL, key: env.AI_FALLBACK_KEY, model: env.AI_FALLBACK_MODEL },
-    textOnly, opts, 1
-  );
+  const fallbackCfg = workersPrimary ? primaryCfg : { url: env.AI_FALLBACK_URL, key: env.AI_FALLBACK_KEY, model: env.AI_FALLBACK_MODEL };
+  const fb = await callProvider(fallbackCfg, fallbackMessages, opts, 1);
+  const fallbackName = workersPrimary ? env.AI_MODEL : env.AI_FALLBACK_MODEL;
   const cut = (x) => String(x).slice(AI_ERR.length + 1, AI_ERR.length + 200);
 
   if (!isAIError(fb)) {
-    if (opts.trace) opts.trace.fallback = env.AI_FALLBACK_MODEL;
+    if (opts.trace) opts.trace.fallback = fallbackName;
     if (!skipPrimary) {
       primarySkipUntil = Date.now() + 180000;
       await setSetting(env, "fallback_event", JSON.stringify({ ts: Date.now(), reason: cut(primary) })).catch(() => {});
@@ -1013,13 +1029,40 @@ async function callAI(env, messages, opts = {}) {
     return fb;
   }
 
-  // پشتیبان هم شکست خورد: اگر اصلی را رد کرده بودیم، یک بار آخر امتحانش کن
   if (skipPrimary) {
-    const p2 = await callProvider(primaryCfg, messages, opts, 1);
+    const p2 = await runPrimary();
     if (!isAIError(p2)) { primarySkipUntil = 0; return p2; }
     primary = p2;
   }
   return `${AI_ERR} اصلی: ${cut(primary)} | پشتیبان: ${cut(fb)}`;
+}
+
+async function callWorkersAI(env, messages, opts = {}) {
+  const model = env.AI_WORKERS_MODEL || "@cf/qwen/qwen3.8-27b";
+  if (!env.AI || typeof env.AI.run !== "function") return `${AI_ERR} configuration: Workers AI binding "AI" is missing`;
+  const body = { messages, temperature: opts.temperature ?? 0.7, max_tokens: opts.max_tokens ?? 1500 };
+  if (env.AI_REASONING_EFFORT) body.reasoning_effort = env.AI_REASONING_EFFORT;
+  const timeoutMs = Math.max(5000, Math.min(20000, Number(opts.timeout_ms) || 20000));
+  let timer;
+  try {
+    const result = await Promise.race([
+      env.AI.run(model, body, { rejectIfBusy: true }),
+      new Promise((_, reject) => { timer = setTimeout(() => { const e = new Error("Workers AI request exceeded deadline"); e.name = "AbortError"; reject(e); }, timeoutMs); })
+    ]);
+    const message = result?.choices?.[0]?.message;
+    const rawContent = message?.content ?? result?.response;
+    const content = typeof rawContent === "string" ? rawContent
+      : Array.isArray(rawContent) ? rawContent.map((part) => typeof part === "string" ? part : (part?.text || part?.content || "")).join("\n") : "";
+    if (content.trim()) return content;
+    if (message?.tool_calls?.length) return `${AI_ERR} Workers AI returned native tool_calls; Trendify expects its marked-text tool protocol`;
+    return `${AI_ERR} Workers AI returned no final content (${result?.choices?.[0]?.finish_reason || "empty response"})`;
+  } catch (e) {
+    return e?.name === "AbortError" || String(e?.message || "").toLowerCase().includes("timeout")
+      ? `${AI_ERR} timeout: Workers AI exceeded request deadline`
+      : `${AI_ERR} Workers AI: ${String(e?.message || e).slice(0, 300)}`;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function callProvider(cfg, messages, opts, attempts) {
