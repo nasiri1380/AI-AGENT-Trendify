@@ -1620,23 +1620,24 @@ async function ghDelete(env, path, sha) {
 
 async function backupToGitHub(env) {
   if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return false;
-
-  const [memories, skills, persona] = await Promise.all([
-    env.DB.prepare("SELECT content FROM memories ORDER BY id").all(),
-    env.DB.prepare("SELECT name, instructions FROM skills ORDER BY name").all(),
-    getSetting(env, "persona")
+  const [memories, skills, persona, profilesRaw, activePersona] = await Promise.all([
+    env.DB.prepare("SELECT content,category FROM memories ORDER BY id").all(),
+    env.DB.prepare("SELECT name,instructions,enabled FROM skills ORDER BY name").all(),
+    getSetting(env, "persona"),
+    getSetting(env, "persona_profiles"),
+    getSetting(env, "persona_active")
   ]);
-
+  let profiles = {};
+  try { profiles = JSON.parse(profilesRaw || "{}") || {}; } catch {}
   const files = {
     "persona.md": (persona || BASE_PERSONA) + "\n",
-    "memories.md": memories.results.map((m) => `- ${m.content}`).join("\n") + "\n"
+    "memories.md": memories.results.map((m) => "- " + m.content).join("\n") + "\n",
+    "memories.json": JSON.stringify(memories.results, null, 2),
+    "skills.json": JSON.stringify(skills.results, null, 2),
+    "personas.json": JSON.stringify({ profiles, active: activePersona || "" }, null, 2)
   };
-  for (const s of skills.results) {
-    files[`skills/${slug(s.name)}.md`] = `# ${s.name}\n\n${s.instructions}\n`;
-  }
-
+  for (const x of skills.results) files[`skills/${slug(x.name)}.md`] = `# ${x.name}\n\n${x.instructions}\n`;
   for (const [path, content] of Object.entries(files)) await ghWrite(env, path, content);
-
   for (const f of await ghList(env, "skills")) {
     if (f.name.endsWith(".md") && !(f.path in files)) await ghDelete(env, f.path, f.sha);
   }
@@ -1645,49 +1646,56 @@ async function backupToGitHub(env) {
 
 async function restoreFromGitHub(env) {
   if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) throw new Error("GITHUB_TOKEN یا GITHUB_REPO تنظیم نشده");
-
-  const now = Date.now();
-  const stmts = [];
-  const result = { skills: 0, memories: 0, persona: false };
-
-  const personaFile = await ghRead(env, "persona.md");
-  const memFile = await ghRead(env, "memories.md");
+  const now = Date.now(), stmts = [];
+  const result = { skills: 0, memories: 0, persona: false, personaProfiles: 0 };
+  const [personaFile, memFile, memoriesJson, skillsJson, personasJson] = await Promise.all([
+    ghRead(env, "persona.md"), ghRead(env, "memories.md"), ghRead(env, "memories.json"),
+    ghRead(env, "skills.json"), ghRead(env, "personas.json")
+  ]);
   const skillFiles = (await ghList(env, "skills")).filter((f) => f.name.endsWith(".md"));
-  const parsedSkills = [];
-  for (const f of skillFiles) {
-    const file = await ghRead(env, f.path);
-    if (!file) continue;
-    const m = file.text.match(/^#\s*(.+?)\r?\n+([\s\S]*)$/);
-    if (m && m[2].trim()) parsedSkills.push({ name: m[1].trim(), instructions: m[2].trim() });
+  let parsedSkills = [];
+  if (skillsJson) {
+    try { const a=JSON.parse(skillsJson.text); if(Array.isArray(a)) parsedSkills=a.filter(x=>x&&x.name&&x.instructions).map(x=>({name:String(x.name),instructions:String(x.instructions),enabled:x.enabled===0?0:1})); } catch {}
+  }
+  if (!parsedSkills.length) {
+    for (const f of skillFiles) {
+      const file = await ghRead(env, f.path);
+      if (!file) continue;
+      const m = file.text.match(/^#\s*(.+?)\r?\n+([\s\S]*)$/);
+      if (m && m[2].trim()) parsedSkills.push({ name:m[1].trim(), instructions:m[2].trim(), enabled:1 });
+    }
   }
   if (parsedSkills.length) {
     stmts.push(env.DB.prepare("DELETE FROM skills"));
-    for (const s of parsedSkills) {
-      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO skills (name, instructions, updated_at) VALUES (?, ?, ?)").bind(s.name, s.instructions, now));
-    }
-    result.skills = parsedSkills.length;
+    for (const x of parsedSkills) stmts.push(env.DB.prepare(
+      "INSERT OR REPLACE INTO skills (name,instructions,updated_at,enabled) VALUES (?,?,?,?)"
+    ).bind(x.name,x.instructions,now,x.enabled));
+    result.skills=parsedSkills.length;
   }
-
-  const mems = memFile
-    ? memFile.text.split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2).trim()).filter(Boolean)
-    : [];
-  if (mems.length) {
+  let mems=[];
+  if(memoriesJson){try{const a=JSON.parse(memoriesJson.text);if(Array.isArray(a))mems=a.filter(x=>x&&x.content).map(x=>({content:String(x.content),category:String(x.category||"general")}));}catch{}}
+  if(!mems.length&&memFile)mems=memFile.text.split("\n").filter(l=>l.startsWith("- ")).map(l=>({content:l.slice(2).trim(),category:"general"})).filter(x=>x.content);
+  if(mems.length){
     stmts.push(env.DB.prepare("DELETE FROM memories"));
-    for (const m of mems) {
-      stmts.push(env.DB.prepare("INSERT OR IGNORE INTO memories (content, created_at) VALUES (?, ?)").bind(m, now));
-    }
-    result.memories = mems.length;
+    for(const x of mems)stmts.push(env.DB.prepare("INSERT OR IGNORE INTO memories(content,created_at,category) VALUES(?,?,?)").bind(x.content,now,x.category));
+    result.memories=mems.length;
   }
-
-  if (personaFile && personaFile.text.trim() && personaFile.text.trim() !== BASE_PERSONA) {
-    stmts.push(env.DB.prepare("INSERT INTO settings (key, value) VALUES ('persona', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(personaFile.text.trim()));
-    result.persona = true;
+  if(personasJson){
+    try{
+      const data=JSON.parse(personasJson.text),profiles=data&&data.profiles&&typeof data.profiles==="object"?data.profiles:{};
+      const active=String(data.active||"");
+      stmts.push(env.DB.prepare("INSERT INTO settings(key,value) VALUES('persona_profiles',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify(profiles)));
+      stmts.push(env.DB.prepare("INSERT INTO settings(key,value) VALUES('persona_active',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(active));
+      if(active&&profiles[active])stmts.push(env.DB.prepare("INSERT INTO settings(key,value) VALUES('persona',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(String(profiles[active])));
+      result.personaProfiles=Object.keys(profiles).length;
+    }catch{}
+  }else if(personaFile&&personaFile.text.trim()&&personaFile.text.trim()!==BASE_PERSONA){
+    stmts.push(env.DB.prepare("INSERT INTO settings(key,value) VALUES('persona',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(personaFile.text.trim()));
+    result.persona=true;
   }
-
-  if (stmts.length) await env.DB.batch(stmts);
+  if(stmts.length)await env.DB.batch(stmts);
   return result;
 }
-
 
 // Secure owner-only Telegram Mini App
 const dashJSON=(v,s=200)=>new Response(JSON.stringify(v),{status:s,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
