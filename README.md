@@ -103,9 +103,7 @@
 
 برای فعال‌کردن مسیر Workers AI، این متغیر را تنظیم کن: `AI_PROVIDER=workers`. مدل پیش‌فرض `@cf/qwen/qwen3.8-27b` است؛ در صورت نیاز می‌توانی `AI_WORKERS_MODEL` را هم تنظیم کنی.
 
-برای نگه‌داشتن Gemini به‌عنوان پشتیبان اضطراری، مقادیر فعلی `AI_API_URL`، `AI_MODEL` و Secret `AI_API_KEY` را حفظ کن.
-
-
+برای نگه‌داشتن Gemini به‌عنوان پشتیبان اضطراری، مقادیر فعلی `AI_API_URL`، `AI_MODEL` و Secret `AI_API_KEY` را حفظ کن. سهمیه‌ی رایگان Workers AI روزانه ۱۰٬۰۰۰ Neurons است؛ مصرف بیشتر به Workers Paid و هزینه‌ی مصرف مازاد نیاز دارد.
 
 از **Settings** ← **Variables and secrets** همه‌ی متغیرهای [جدول زیر](#جدول-کامل-متغیرها) را اضافه کن، سپس **Deploy** بزن.
 
@@ -161,7 +159,9 @@ Worker ← **Settings** ← **Trigger Events** ← **Cron Triggers** ← **Add**
 
 در **Settings ← Variables and secrets** اضافه کن. نوع **Secret** یعنی بعد از ذخیره دیگر دیده نمی‌شود.
 
-### اجباری
+### اجباری برای حالت Workers AI + Gemini fallback
+
+در این حالت Bindingهای `DB` و `AI` لازم‌اند. سه متغیر `AI_API_URL`، `AI_MODEL` و Secret `AI_API_KEY` هم برای fallback اضطراری Gemini لازم‌اند؛ اگر Gemini fallback نمی‌خواهی، این سه مورد برای Workers AI ضروری نیستند.
 
 | نام | نوع | مقدار | توضیح |
 |---|---|---|---|
@@ -172,6 +172,7 @@ Worker ← **Settings** ← **Trigger Events** ← **Cron Triggers** ← **Add**
 | `AI_MODEL` | Text | `gemini-3.5-flash` | نام مدل legacy/fallback؛ مدل اصلی Workers AI جداگانه انتخاب می‌شود |
 | `OWNER_ID` | Text | آیدی عددی چت تو | فقط این شخص اجازه‌ی استفاده دارد |
 | `DB` | **Binding** (D1) | `agent-db` | از بخش Bindings، نه Variables |
+| `AI` | **Binding** (Workers AI) | `AI` | Variable name دقیقاً `AI`؛ از بخش Bindings، نه Variables |
 
 ### برای اتصال به سرویس‌ها و دیپلوی (توصیه‌شده)
 
@@ -217,8 +218,8 @@ main = "ai.js"
 compatibility_date = "2025-01-01"
 
 [vars]
-AI_API_URL = "https://tokenharbor.ai/v1/chat/completions"
-AI_MODEL = "deepseek-v4.1-flash:free"
+AI_API_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+AI_MODEL = "gemini-3.5-flash"
 OWNER_ID = "123456789"
 TIMEZONE = "Europe/Berlin"
 SELF_WORKER_NAME = "ai-agent"
@@ -403,7 +404,7 @@ npx wrangler secret put TAVILY_API_KEY    # اختیاری
 
 هر چیزی که ربات می‌خواند (پیام‌ها، حافظه‌ها، اسکیل‌ها، و داده‌هایی که از سرویس‌ها می‌گیرد مثل ایمیل یا ریپوی خصوصی) **برای مدل زبانی فرستاده می‌شود**.
 
-- طبق سیاست TokenHarbor، در **مسیر رایگان** گفتگوها ممکن است نگه‌داری شوند، کارکنان بتوانند ببینند و ارائه‌دهنده‌ی مدل طبق شرایط خودش استفاده کند. در مسیر پولی طبق گفته‌ی سایت این‌طور نیست.
+- مدل `@cf/qwen/qwen3.8-27b` در کاتالوگ Workers AI با ویژگی Zero Data Retention فهرست شده است؛ بااین‌حال داده‌های حساس را فقط در صورت اطمینان از سیاست‌های پردازش Cloudflare ارسال کن.
 - پس **اطلاعات حساس** (رمز، اطلاعات مالی، مدارک) را به ربات نده و سرویس‌های حاوی داده‌ی خصوصی را فقط با مسیر پولی یا مدلی که به آن اعتماد داری وصل کن.
 - پرس‌وجوهای جستجوی وب به Tavily فرستاده می‌شود.
 
