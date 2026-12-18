@@ -1362,7 +1362,8 @@ async function buildRequest(env, a) {
   const base = new URL(cred.base_url);
   const basePath = base.pathname.replace(/\/$/, "");
   const u = new URL(base.origin + basePath + path);
-  if (u.origin !== base.origin || !u.pathname.startsWith(basePath)) return { error: "آدرس نهایی با دامنه‌ی سرویس همخوانی ندارد." };
+  const withinBasePath = !basePath || u.pathname === basePath || u.pathname.startsWith(basePath + "/");
+  if (u.origin !== base.origin || !withinBasePath) return { error: "آدرس نهایی با دامنه یا مسیر پایه‌ی سرویس همخوانی ندارد." };
 
   if (a.query && typeof a.query === "object") {
     for (const [k, v] of Object.entries(a.query).slice(0, 20)) {
