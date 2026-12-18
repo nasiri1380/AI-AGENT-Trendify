@@ -34,7 +34,7 @@
 ## نحوه‌ی کار
 
 ```
-تلگرام ──webhook──▶ Cloudflare Worker ──▶ مدل هوش مصنوعی (TokenHarbor / Groq / ...)
+تلگرام ──webhook──▶ Cloudflare Worker ──▶ مدل هوش مصنوعی (Cloudflare Workers AI / Gemini / ...)
                          │
                          ├──▶ D1  (حافظه، اسکیل‌ها، تاریخچه، توکن‌های رمزنگاری‌شده، لاگ کارها)
                          ├──▶ ابزارها (جستجوی وب، خواندن صفحه، API سرویس‌ها، دیپلوی Worker)
@@ -51,7 +51,7 @@
 |---|---|
 | اکانت تلگرام | برای ساخت ربات و گفتگو |
 | اکانت Cloudflare | رایگان، [cloudflare.com](https://cloudflare.com) |
-| کلید API مدل زبانی | [TokenHarbor](https://tokenharbor.ai) (مدل‌های `:free` دارد) یا [Groq](https://console.groq.com) یا هر سرویس سازگار با OpenAI |
+| مدل زبانی | **Cloudflare Workers AI** (بدون کلید API جداگانه) یا سرویس سازگار با OpenAI مثل Gemini |
 | اکانت GitHub | *اختیاری*، فقط برای بکاپ خودکار |
 | کلید Tavily | *اختیاری*، برای جستجوی وب بهتر ([tavily.com](https://tavily.com)، ۱۰۰۰ جستجوی رایگان در ماه) |
 
@@ -67,11 +67,9 @@
 2. یک اسم و یک یوزرنیم (که به `bot` ختم شود) بده
 3. توکنی که می‌دهد (شبیه `123456789:AAH...`) را کپی کن؛ این **`TELEGRAM_TOKEN`** است
 
-### ۲) گرفتن کلید مدل زبانی
+### ۲) انتخاب مدل زبانی
 
-از سایت سرویس مدل (TokenHarbor یا Groq) ثبت‌نام کن و یک API Key بساز. این **`AI_API_KEY`** است.
-
-> اگر TokenHarbor استفاده می‌کنی: مدل‌های رایگان را باید در داشبورد خودش فعال کنی و سهمیه‌ی رایگان روی یک بازه‌ی ۷ روزه‌ی غلتان حساب می‌شود.
+پیشنهاد این نسخه: **Cloudflare Workers AI** با مدل `@cf/qwen/qwen3.8-27b`. برای این مسیر API Key جداگانه لازم نیست؛ فقط Binding را در مرحله‌ی بعد اضافه کن. اگر Gemini را به‌عنوان پشتیبان نگه می‌داری، `AI_API_KEY` آن را به‌صورت Secret حفظ کن.
 
 ### ۳) ساخت دیتابیس D1
 
@@ -87,14 +85,25 @@
 3. **Edit code** ← کل کد پیش‌فرض را پاک کن ← محتوای فایل `ai.js` را جایگزین کن ← **Deploy**
 4. آدرس ورکر را کپی کن (مثلاً `https://ai-agent.yourname.workers.dev`). این **`WORKER_URL`** است
 
-### ۵) وصل کردن دیتابیس به Worker
+### ۵) وصل کردن دیتابیس و Workers AI به Worker
 
-**Settings** ← **Bindings** ← **Add** ← **D1 database**
+**Settings** ← **Bindings** ← **Add**:
 
+**D1 database**
 - Variable name: دقیقاً `DB` (حروف بزرگ)
 - Database: `agent-db`
 
+**Workers AI**
+- Binding type: **Workers AI**
+- Variable name: دقیقاً `AI` (حروف بزرگ)
+
+این Binding باعث می‌شود کد از `env.AI.run()` استفاده کند؛ کلید API جداگانه‌ای لازم نیست.
+
 ### ۶) تعریف متغیرها
+
+برای فعال‌کردن مسیر Workers AI، این متغیر را تنظیم کن: `AI_PROVIDER=workers`. مدل پیش‌فرض `@cf/qwen/qwen3.8-27b` است؛ در صورت نیاز می‌توانی `AI_WORKERS_MODEL` را هم تنظیم کنی.
+
+برای نگه‌داشتن Gemini به‌عنوان پشتیبان اضطراری، مقادیر فعلی `AI_API_URL`، `AI_MODEL` و Secret `AI_API_KEY` را حفظ کن. سهمیه‌ی رایگان Workers AI روزانه ۱۰٬۰۰۰ Neurons است؛ مصرف بیشتر به Workers Paid و هزینه‌ی مصرف مازاد نیاز دارد.
 
 از **Settings** ← **Variables and secrets** همه‌ی متغیرهای [جدول زیر](#جدول-کامل-متغیرها) را اضافه کن، سپس **Deploy** بزن.
 
@@ -150,17 +159,20 @@ Worker ← **Settings** ← **Trigger Events** ← **Cron Triggers** ← **Add**
 
 در **Settings ← Variables and secrets** اضافه کن. نوع **Secret** یعنی بعد از ذخیره دیگر دیده نمی‌شود.
 
-### اجباری
+### اجباری برای حالت Workers AI + Gemini fallback
+
+در این حالت Bindingهای `DB` و `AI` لازم‌اند. سه متغیر `AI_API_URL`، `AI_MODEL` و Secret `AI_API_KEY` هم برای fallback اضطراری Gemini لازم‌اند؛ اگر Gemini fallback نمی‌خواهی، این سه مورد برای Workers AI ضروری نیستند.
 
 | نام | نوع | مقدار | توضیح |
 |---|---|---|---|
 | `TELEGRAM_TOKEN` | Secret | توکن BotFather | شناسه‌ی ربات |
-| `AI_API_KEY` | Secret | کلید سرویس مدل | |
+| `AI_API_KEY` | Secret | کلید Gemini یا سرویس OpenAI-compatible | فقط برای fallback یا مسیر legacy؛ برای Workers AI اصلی لازم نیست |
 | `WEBHOOK_SECRET` | Secret | یک رشته‌ی تصادفی (فقط `A-Z a-z 0-9 _ -`) | جلوگیری از درخواست‌های جعلی به ورکر. باید با `secret_token` در لینک وب‌هوک **یکی** باشد |
-| `AI_API_URL` | Text | `https://tokenharbor.ai/v1/chat/completions` | آدرس کامل endpoint چت |
-| `AI_MODEL` | Text | `deepseek-v4.1-flash:free` | نام مدل |
+| `AI_API_URL` | Text | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` | برای Gemini fallback در مسیر Workers AI |
+| `AI_MODEL` | Text | `gemini-3.5-flash` | نام مدل legacy/fallback؛ مدل اصلی Workers AI جداگانه انتخاب می‌شود |
 | `OWNER_ID` | Text | آیدی عددی چت تو | فقط این شخص اجازه‌ی استفاده دارد |
 | `DB` | **Binding** (D1) | `agent-db` | از بخش Bindings، نه Variables |
+| `AI` | **Binding** (Workers AI) | `AI` | Variable name دقیقاً `AI`؛ از بخش Bindings، نه Variables |
 
 ### برای اتصال به سرویس‌ها و دیپلوی (توصیه‌شده)
 
@@ -180,7 +192,9 @@ head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40
 |---|---|---|---|
 | `TIMEZONE` | Text | مثلاً `Europe/Berlin` یا `Asia/Tehran` | تاریخ و ساعت درست (میلادی و شمسی) برای ربات. پیش‌فرض: UTC |
 | `TAVILY_API_KEY` | Secret | کلید Tavily | جستجوی وب با سهمیه‌ی بیشتر. بدون آن هم جستجو کار می‌کند ولی محدودتر |
-| `AI_VISION` | Text | `1` | فعال‌کردن خواندن عکس و اسکرین‌شات. فقط وقتی بگذار که مدل اصلی تصویر می‌فهمد (مثل `gemini-3.5-flash`). مدل‌های متنی خطا می‌دهند |
+| `AI_PROVIDER` | Text | `workers` | انتخاب Workers AI به‌عنوان مدل اصلی |
+| `AI_WORKERS_MODEL` | Text | `@cf/qwen/qwen3.8-27b` | مدل Workers AI؛ اختیاری و دارای همین مقدار پیش‌فرض |
+| `AI_VISION` | Text | `1` | فقط برای مدل‌های legacy؛ Qwen با Binding `AI` بینایی دارد |
 | `AI_REASONING_EFFORT` | Text | `low` | فقط برای مدل‌هایی که «فکر کردن» دارند (مثل Gemini 3.x): سرعت را بالا می‌برد. اگر سرویس شما نمی‌شناسد، اضافه نکن |
 | `AI_FALLBACK_URL` | Text | آدرس endpoint یک سرویس دوم | اگر سرویس اصلی خطا داد (مثلاً سهمیه تمام شد)، خودکار سراغ این می‌رود و ۳ دقیقه مستقیم از همین استفاده می‌کند. **هر سه متغیر `AI_FALLBACK_*` باید تنظیم باشند، وگرنه پشتیبان بی‌صدا غیرفعال است**؛ با `/model` وضعیتش را ببین. پاسخ‌های پشتیبان با علامت ↩️ مشخص می‌شوند |
 | `AI_FALLBACK_MODEL` | Text | نام مدل سرویس دوم | |
@@ -190,11 +204,11 @@ head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40
 
 ### نمونه‌ی سرویس‌های مدل
 
-| سرویس | `AI_API_URL` | `AI_MODEL` |
+| سرویس | Binding / `AI_API_URL` | مدل |
 |---|---|---|
-| TokenHarbor (رایگان) | `https://tokenharbor.ai/v1/chat/completions` | `deepseek-v4.1-flash:free` |
+| **Cloudflare Workers AI** | Binding با نام `AI`؛ URL و API Key لازم نیست | `@cf/qwen/qwen3.8-27b` |
 | Google Gemini (AI Studio) | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` | `gemini-3.5-flash` |
-| Groq | `https://api.groq.com/openai/v1/chat/completions` | `llama-3.3-70b-versatile` (یا هر مدلی که در کنسول Groq هست) |
+| هر سرویس OpenAI-compatible | آدرس endpoint چت | مدل همان سرویس |
 
 ### معادل `wrangler.toml` (اگر با CLI کار می‌کنی)
 
@@ -204,8 +218,8 @@ main = "ai.js"
 compatibility_date = "2025-01-01"
 
 [vars]
-AI_API_URL = "https://tokenharbor.ai/v1/chat/completions"
-AI_MODEL = "deepseek-v4.1-flash:free"
+AI_API_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+AI_MODEL = "gemini-3.5-flash"
 OWNER_ID = "123456789"
 TIMEZONE = "Europe/Berlin"
 SELF_WORKER_NAME = "ai-agent"
@@ -215,6 +229,9 @@ GITHUB_REPO = "username/agent-backup"
 binding = "DB"
 database_name = "agent-db"
 database_id = "ID_FROM_CLOUDFLARE"
+
+[ai]
+binding = "AI"
 
 [triggers]
 crons = ["0 2 * * *"]
@@ -353,7 +370,7 @@ npx wrangler secret put TAVILY_API_KEY    # اختیاری
 | `/forgetfile` | فراموش کردن فایل اخیر |
 | (ویرایش فایل) | فایل بفرست و بگو چه چیزی عوض شود. ربات کل فایل را بازنویسی نمی‌کند؛ فقط تغییرها را با بلوک‌های FIND/REPLACE می‌نویسد و **فایل کامل اصلاح‌شده** را برایت می‌فرستد (برای فایل‌های بزرگ هم کار می‌کند، با حفظ عکس‌های داخل فایل). فقط فایل‌های متنی/کد؛ نه docx/pptx/xlsx. فایل تا ۲۴ ساعت قابل ویرایش است |
 | (درخواست کد یا فایل) | هر کد، اسکریپت یا متن بلندی که بخواهی به‌صورت **فایل در تلگرام** فرستاده می‌شود، نه داخل چت. اگر ربات اشتباهاً کد بلند (۲۵ خط یا بیشتر) توی چت بنویسد، خودکار به فایل تبدیل می‌شود |
-| (ارسال عکس) | اسکرین‌شات یا عکس بفرست (با توضیح در کپشن) تا ربات بخواندش. یادگیری از تصویر فقط با تأیید تو ذخیره می‌شود |
+| (ارسال عکس) | با Workers AI Qwen یا مدل legacy دارای `AI_VISION=1` عکس/اسکرین‌شات بفرست. یادگیری از تصویر فقط با تأیید تو ذخیره می‌شود |
 | `/model` | وضعیت مدل اصلی و پشتیبان؛ اگر یکی از متغیرهای `AI_FALLBACK_*` ناقص باشد اسمش را می‌گوید. `/model test` هر دو مدل را زنده تست می‌کند |
 | `/debug` | آخرین خروجی خام بخش یادگیری (برای عیب‌یابی) |
 
@@ -383,9 +400,11 @@ npx wrangler secret put TAVILY_API_KEY    # اختیاری
 
 ## حریم خصوصی
 
+مدل `@cf/qwen/qwen3.8-27b` در کاتالوگ Workers AI با ویژگی Zero Data Retention فهرست شده است؛ سیاست‌های کلی پردازش داده را هم در شرایط Cloudflare بررسی کن.
+
 هر چیزی که ربات می‌خواند (پیام‌ها، حافظه‌ها، اسکیل‌ها، و داده‌هایی که از سرویس‌ها می‌گیرد مثل ایمیل یا ریپوی خصوصی) **برای مدل زبانی فرستاده می‌شود**.
 
-- طبق سیاست TokenHarbor، در **مسیر رایگان** گفتگوها ممکن است نگه‌داری شوند، کارکنان بتوانند ببینند و ارائه‌دهنده‌ی مدل طبق شرایط خودش استفاده کند. در مسیر پولی طبق گفته‌ی سایت این‌طور نیست.
+- مدل `@cf/qwen/qwen3.8-27b` در کاتالوگ Workers AI با ویژگی Zero Data Retention فهرست شده است؛ بااین‌حال داده‌های حساس را فقط در صورت اطمینان از سیاست‌های پردازش Cloudflare ارسال کن.
 - پس **اطلاعات حساس** (رمز، اطلاعات مالی، مدارک) را به ربات نده و سرویس‌های حاوی داده‌ی خصوصی را فقط با مسیر پولی یا مدلی که به آن اعتماد داری وصل کن.
 - پرس‌وجوهای جستجوی وب به Tavily فرستاده می‌شود.
 
@@ -412,13 +431,13 @@ npx wrangler secret put TAVILY_API_KEY    # اختیاری
 | دیپلوی: HTTP 403 | توکن کلودفلر دسترسی Workers Scripts: Edit ندارد | توکن را دوباره بساز |
 | سایت منتشر شد ولی باز نمی‌شود | چند ثانیه طول می‌کشد | کمی بعد دوباره امتحان کن |
 | ربات وسط کار ساکت شد | محدودیت CPU/زمان ورکر (مخصوصاً پلن رایگان) | بنویس «ادامه بده». ربات کار قبلی را یادش است و می‌گوید نوبت قبلی قطع شده بود. لاگ‌ها را هم ببین |
-| جواب‌ها کند است | مدل رایگان کند است یا کار چندمرحله‌ای است | مدل سبک‌تر یا Groq |
+| جواب‌ها کند است | Workers AI ممکن است در صف ظرفیت قرار بگیرد یا سهمیه روزانه تمام شود | مصرف Neurons را در داشبورد بررسی کن؛ Gemini fallback را نگه دار |
 
 ---
 
 ## محدودیت‌ها
 
-- ورودی: **متن**، (با `AI_VISION=1` و یک مدل بینا مثل Gemini) **تصویر/اسکرین‌شات**، و **فایل**: متن/کد (txt, md, csv, json, log, py, js, html, ...)، `docx`، `pptx`، `xlsx`. حداکثر ۸ مگابایت. ۲۰ هزار کاراکتر اول مستقیم به مدل می‌رسد و بقیه را مدل با ابزار `read_file` تکه‌تکه (یا با جستجوی عبارت) می‌خواند
+- ورودی: **متن**، **تصویر/اسکرین‌شات** با Workers AI Qwen یا مدل legacy دارای `AI_VISION=1`، و **فایل**: متن/کد (txt, md, csv, json, log, py, js, html, ...)، `docx`، `pptx`، `xlsx`. حداکثر ۸ مگابایت. ۲۰ هزار کاراکتر اول مستقیم به مدل می‌رسد و بقیه را مدل با ابزار `read_file` تکه‌تکه (یا با جستجوی عبارت) می‌خواند
 - **PDF، صدا و ویدیو** پشتیبانی نمی‌شوند (برای PDF متن را کپی کن یا صفحه‌ها را اسکرین‌شات بفرست)
 - فرمول‌های xlsx فقط اگر مقدار ذخیره‌شده داشته باشند خوانده می‌شوند و فقط ۳ شیت اول و ۳۰۰ ردیف اول
 - «یادگیری» از طریق حافظه و اسکیل‌های متنی است؛ وزن‌های مدل تغییر نمی‌کند
