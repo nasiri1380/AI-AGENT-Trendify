@@ -2435,6 +2435,14 @@ const goals=(await env.DB.prepare("SELECT g.id,g.title,g.description,g.deadline_
 const routines=(await env.DB.prepare("SELECT id,title,weekday,start_minute,duration_minutes,start_date,end_date FROM planner_routines WHERE enabled=1 ORDER BY weekday,start_minute").all()).results;
 return dashJSON({range,items,insights,goals,routines})
 }
+if(m==="POST"&&p==="planner/routines"){
+const title=String(b.title||"").trim().slice(0,160),weekday=Number(b.weekday),time=String(b.start_time||""),match=time.match(/^(\\d{1,2}):(\\d{2})$/),duration=Math.max(15,Math.min(480,Number(b.duration_minutes)||60));
+if(!title||!Number.isInteger(weekday)||weekday<1||weekday>7||!match||Number(match[1])>23||Number(match[2])>59)return bad("اطلاعات برنامه ثابت معتبر نیست");
+const id=crypto.randomUUID().replace(/-/g,"").slice(0,16),n=Date.now();
+await env.DB.prepare("INSERT INTO planner_routines(id,title,weekday,start_minute,duration_minutes,start_date,end_date,enabled,created_at) VALUES(?,?,?,?,?,?,?,1,?)").bind(id,title,weekday,Number(match[1])*60+Number(match[2]),duration,b.start_date||null,b.end_date||null,n).run();
+await materializePlannerRoutines(env,n);return dashJSON({ok:true,id})
+}
+let routineMatch=p.match(/^planner\\/routines\\/([a-f0-9]+)$/);if(m==="DELETE"&&routineMatch){await env.DB.prepare("UPDATE planner_routines SET enabled=0 WHERE id=?").bind(routineMatch[1]).run();return dashJSON({ok:true})}
 if(m==="POST"&&p==="planner/pdf"){const range=["day","week","month"].includes(b.range)?b.range:"day";const result=await exportPlannerPdf(env,String(env.OWNER_ID),range);return dashJSON({ok:!result.includes("ناموفق")&&!result.includes("در دسترس نیست"),message:result})}
 if(m==="POST"&&p==="planner"){
 const title=String(b.title||"").trim().slice(0,160),notes=String(b.notes||"").trim().slice(0,2000),s=Date.parse(b.start_at),e=Date.parse(b.end_at);
