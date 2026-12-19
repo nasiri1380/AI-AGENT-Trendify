@@ -8,7 +8,8 @@
 - Webhook bodies are streamed and capped at 1 MiB before JSON parsing.
 - Malformed JSON and invalid top-level payloads are rejected before D1 is initialized.
 - Callback payloads are checked for the required message, sender, and bounded callback data fields.
-- Dashboard HTML already uses a per-response nonce, a restrictive Content Security Policy, `no-store`, `nosniff`, and a one-hour Telegram Web App init-data age limit.
+- Dashboard HTML uses a per-response nonce, a restrictive Content Security Policy, `no-store`, `nosniff`, and a one-hour Telegram Web App init-data age limit.
+- Dashboard API validates Telegram Web App HMAC, rejects duplicate init-data fields and invalid timestamps/user IDs, checks the owner ID, and only then initializes or queries D1.
 - Stored service credentials use AES-GCM encryption; never log or commit secret values.
 
 ## Automated checks
