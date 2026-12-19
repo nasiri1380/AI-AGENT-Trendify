@@ -619,6 +619,11 @@ async function plannerTimezone(env){
   try{new Intl.DateTimeFormat("en-US",{timeZone:tz});return tz}catch{return "UTC"}
 }
 
+function plannerIsoWithOffset(ts,timezone){
+  const p=automationLocalParts(new Date(ts),timezone),utc=Math.floor(ts/60000)*60000,local=Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute),offset=Math.round((local-utc)/60000),sign=offset>=0?"+":"-",abs=Math.abs(offset);
+  return String(p.year).padStart(4,"0")+"-"+String(p.month).padStart(2,"0")+"-"+String(p.day).padStart(2,"0")+"T"+String(p.hour).padStart(2,"0")+":"+String(p.minute).padStart(2,"0")+":00"+sign+String(Math.floor(abs/60)).padStart(2,"0")+":"+String(abs%60).padStart(2,"0");
+}
+
 function plannerRangeBounds(range,timezone,now=Date.now()){
   const p=automationLocalParts(new Date(now),timezone),date=new Date(Date.UTC(p.year,p.month-1,p.day));
   let startDay=new Date(date),endDay=new Date(date);
@@ -682,19 +687,19 @@ async function toolPersonalPlanner(env,t,chatId){
   if(action==="list"||action==="availability"){
     const from=Date.parse(t.from)||now,to=Date.parse(t.to)||from+7*86400000;if(!validRange(from,to))return "بازه زمانی نامعتبر است.";
     const rows=(await env.DB.prepare("SELECT id,title,start_at,end_at,status FROM planner_events WHERE start_at<? AND end_at>? AND status='scheduled' ORDER BY start_at LIMIT 250").bind(to,from).all()).results;
-    return rows.length?rows.map(x=>JSON.stringify({id:x.id,title:x.title,start_at:new Date(x.start_at).toISOString(),end_at:new Date(x.end_at).toISOString()})).join("\\n"):"در این بازه برنامه ثبت‌شده‌ای وجود ندارد.";
+    return rows.length?rows.map(x=>JSON.stringify({id:x.id,title:x.title,start_at:plannerIsoWithOffset(x.start_at,tz),end_at:plannerIsoWithOffset(x.end_at,tz)})).join("\\n"):"در این بازه برنامه ثبت‌شده‌ای وجود ندارد.";
   }
   if(action==="suggest"){
     const from=Date.parse(t.from)||now,to=Date.parse(t.to)||from+7*86400000,dur=Math.max(15,Math.min(480,parseInt(t.duration_minutes,10)||60))*60000;if(!validRange(from,to))return "بازه زمانی نامعتبر است.";
     const busy=(await env.DB.prepare("SELECT start_at,end_at FROM planner_events WHERE status='scheduled' AND start_at<? AND end_at>?").bind(to,from).all()).results;
     const fmt=new Intl.DateTimeFormat("en-GB",{timeZone:tz,hour:"2-digit",minute:"2-digit",weekday:"short",hourCycle:"h23"});
-    const slots=[];for(let t0=Math.ceil(from/1800000)*1800000;t0+dur<=to&&slots.length<10;t0+=1800000){const parts=Object.fromEntries(fmt.formatToParts(new Date(t0)).map(x=>[x.type,x.value]));const h=Number(parts.hour),m=Number(parts.minute);if(h<8||h>=22||busy.some(x=>t0<x.end_at&&t0+dur>x.start_at))continue;slots.push({start_at:new Date(t0).toISOString(),end_at:new Date(t0+dur).toISOString()})}
+    const slots=[];for(let t0=Math.ceil(from/1800000)*1800000;t0+dur<=to&&slots.length<10;t0+=1800000){const parts=Object.fromEntries(fmt.formatToParts(new Date(t0)).map(x=>[x.type,x.value]));const h=Number(parts.hour),m=Number(parts.minute);if(h<8||h>=22||busy.some(x=>t0<x.end_at&&t0+dur>x.start_at))continue;slots.push({start_at:plannerIsoWithOffset(t0,tz),end_at:plannerIsoWithOffset(t0+dur,tz)})}
     return slots.length?"زمان‌های آزاد پیشنهادی (ساعت محلی "+tz+"):\\n"+slots.map((x,i)=>(i+1)+") "+x.start_at+" تا "+x.end_at).join("\\n"):"در بازه خواسته‌شده زمان آزادی پیدا نکردم.";
   }
   if(action==="create_event"){
     const title=String(t.title||"").trim().slice(0,160),s=Date.parse(t.start_at),e=Date.parse(t.end_at);if(!title||!Number.isFinite(s)||!Number.isFinite(e)||e<=s||e-s>24*3600000)return "عنوان و زمان شروع/پایان معتبر لازم است.";
-    const busy=(await env.DB.prepare("SELECT title,start_at,end_at FROM planner_events WHERE status='scheduled' AND start_at<? AND end_at>? LIMIT 8").bind(e,s).all()).results;if(busy.length)return "تداخل زمانی دارم و چیزی ثبت نکردم:\\n"+busy.map(x=>x.title+": "+new Date(x.start_at).toISOString()+" تا "+new Date(x.end_at).toISOString()).join("\\n");
-    const id=crypto.randomUUID().replace(/-/g,"").slice(0,16),n=Date.now();await env.DB.prepare("INSERT INTO planner_events(id,title,notes,start_at,end_at,status,source,created_at,updated_at) VALUES(?,?,?,?,?,'scheduled','telegram',?,?)").bind(id,title,String(t.notes||"").slice(0,2000),s,e,n,n).run();return "قرار «"+title+"» ثبت شد.";
+    const busy=(await env.DB.prepare("SELECT title,start_at,end_at FROM planner_events WHERE status='scheduled' AND start_at<? AND end_at>? LIMIT 8").bind(e,s).all()).results;if(busy.length)return "تداخل زمانی دارم و چیزی ثبت نکردم:\\n"+busy.map(x=>x.title+": "+plannerIsoWithOffset(x.start_at,tz)+" تا "+plannerIsoWithOffset(x.end_at,tz)).join("\\n");
+    const id=crypto.randomUUID().replace(/-/g,"").slice(0,16),n=Date.now();await env.DB.prepare("INSERT INTO planner_events(id,title,notes,start_at,end_at,status,source,created_at,updated_at) VALUES(?,?,?,?,?,'scheduled','telegram',?,?)").bind(id,title,String(t.notes||"").slice(0,2000),s,e,n,n).run();return "قرار «"+title+"» در "+plannerIsoWithOffset(s,tz)+" ثبت شد.";
   }
   if(action==="update_event"||action==="move_event"){
     const id=String(t.id||""),current=await env.DB.prepare("SELECT id,title,notes,start_at,end_at FROM planner_events WHERE id=? AND status='scheduled'").bind(id).first();
