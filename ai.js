@@ -99,9 +99,21 @@ export default {
     if (request.method !== "POST") {
       return new Response("Agent is running.", { status: 200 });
     }
-    if (env.WEBHOOK_SECRET &&
-        request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
-      return new Response("Forbidden", { status: 403 });
+    // Fail closed: Telegram webhook authentication is mandatory in production.
+    // A missing secret is a deployment/configuration error, not permission to accept updates.
+    if (!env.WEBHOOK_SECRET || String(env.WEBHOOK_SECRET).length < 16) {
+      return new Response("Webhook authentication is not configured", {
+        status: 503,
+        headers: { "Cache-Control": "no-store" }
+      });
+    }
+    const suppliedWebhookSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+    if (suppliedWebhookSecret.length !== String(env.WEBHOOK_SECRET).length ||
+        !constantTimeStringEqual(suppliedWebhookSecret, String(env.WEBHOOK_SECRET))) {
+      return new Response("Forbidden", {
+        status: 403,
+        headers: { "Cache-Control": "no-store" }
+      });
     }
 
     let notifyChat = null;
@@ -206,6 +218,17 @@ export default {
     );
   }
 };
+
+// Constant-time comparison for equal-length UTF-8 secrets. Length is checked separately.
+function constantTimeStringEqual(a, b) {
+  const enc = new TextEncoder();
+  const aa = enc.encode(String(a));
+  const bb = enc.encode(String(b));
+  if (aa.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < aa.length; i++) diff |= aa[i] ^ bb[i];
+  return diff === 0;
+}
 
 // ==================== هسته ایجنت ====================
 
