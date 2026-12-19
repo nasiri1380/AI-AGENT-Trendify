@@ -2431,8 +2431,9 @@ const logs=(await env.DB.prepare("SELECT l.outcome,l.reason,l.created_at,e.start
 const insights=[],skipped=logs.filter(x=>x.outcome==="skipped"&&x.reason);
 if(skipped.length>=3){const counts={};for(const x of skipped){const k=x.reason.slice(0,80);counts[k]=(counts[k]||0)+1}const top=Object.entries(counts).sort((a,b)=>b[1]-a[1])[0];if(top)insights.push({text:"دلیل پرتکرار انجام‌نشدن: "+top[0]+" ("+top[1]+" بار)."});}
 if(skipped.length>=5){const hours={};for(const x of skipped){if(!x.start_at)continue;const p=automationLocalParts(new Date(x.start_at),String(env.TIMEZONE||"UTC"));const k=String(p.hour).padStart(2,"0")+":00";hours[k]=(hours[k]||0)+1}const top=Object.entries(hours).sort((a,b)=>b[1]-a[1])[0];if(top&&top[1]>=3)insights.push({text:"الگوی زمانی احتمالی: بیشترین کارهای انجام‌نشده حوالی ساعت "+top[0]+" بوده‌اند ("+top[1]+" مورد). فعلاً آن را فرضیه می‌دانم، نه نتیجه قطعی."})}
-const goals=(await env.DB.prepare("SELECT id,title,description,deadline_at,weekly_minutes,status FROM planner_goals WHERE status='active' ORDER BY deadline_at LIMIT 50").all()).results;
-return dashJSON({range,items,insights,goals})
+const goals=(await env.DB.prepare("SELECT g.id,g.title,g.description,g.deadline_at,g.weekly_minutes,g.status,COALESCE(SUM(CASE WHEN e.status='done' THEN (e.end_at-e.start_at)/60000 ELSE 0 END),0) done_minutes,COALESCE(SUM(CASE WHEN e.status='scheduled' THEN (e.end_at-e.start_at)/60000 ELSE 0 END),0) planned_minutes FROM planner_goals g LEFT JOIN planner_events e ON e.goal_id=g.id WHERE g.status='active' GROUP BY g.id ORDER BY g.deadline_at LIMIT 50").all()).results;
+const routines=(await env.DB.prepare("SELECT id,title,weekday,start_minute,duration_minutes,start_date,end_date FROM planner_routines WHERE enabled=1 ORDER BY weekday,start_minute").all()).results;
+return dashJSON({range,items,insights,goals,routines})
 }
 if(m==="POST"&&p==="planner/pdf"){const range=["day","week","month"].includes(b.range)?b.range:"day";const result=await exportPlannerPdf(env,String(env.OWNER_ID),range);return dashJSON({ok:!result.includes("ناموفق")&&!result.includes("در دسترس نیست"),message:result})}
 if(m==="POST"&&p==="planner"){
