@@ -9,8 +9,12 @@ const source = await readFile(new URL("../ai.js", import.meta.url), "utf8");
 const moduleSource = source.replace(/^export default \{$/m, "globalThis.__worker = {");
 assert.notEqual(moduleSource, source, "Worker entry point must remain an ES module default export");
 
+let fetchCalls = [];
+let fetchResponse = new Response("", { status: 302, headers: { location: "http://127.0.0.1/" } });
+const mockFetch = async (...args) => { fetchCalls.push(args); return fetchResponse; };
+
 const context = vm.createContext({
-  URL, Request, Response, Headers, Blob, FormData, AbortController,
+  URL, Request, Response, Headers, Blob, FormData, AbortController, fetch: mockFetch,
   TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, DataView,
   crypto: webcrypto, btoa, atob, setTimeout, clearTimeout,
   console, Intl, Date, JSON, Map, Set, Math, Number, String, Object,
@@ -91,4 +95,22 @@ test("valid but unsupported Telegram updates are acknowledged without database a
   }, {});
   assert.equal(response.status, 200);
   assert.equal(await response.text(), "OK");
+});
+
+test("read_url blocks private and metadata destinations before network access", async () => {
+  fetchCalls = [];
+  const result = await context.toolReadUrl("http://127.0.0.1/latest");
+  assert.match(result, /آدرس عمومی/);
+  assert.equal(fetchCalls.length, 0);
+  assert.equal(vm.runInContext('isPrivateBrowserHost("169.254.169.254")', context), true);
+  assert.equal(vm.runInContext('isPrivateBrowserHost("10.0.0.5")', context), true);
+});
+
+test("read_url does not follow redirects from public sites", async () => {
+  fetchCalls = [];
+  fetchResponse = new Response("", { status: 302, headers: { location: "http://127.0.0.1/" } });
+  const result = await context.toolReadUrl("https://public.example/path");
+  assert.match(result, /تغییرمسیر خودکار دنبال نشد/);
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0][1].redirect, "manual");
 });
