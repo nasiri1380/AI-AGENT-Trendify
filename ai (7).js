@@ -613,9 +613,33 @@ function nowString(env) {
 
 // ==================== ابزارها ====================
 
+function plannerRangeBounds(range,timezone,now=Date.now()){
+  const p=automationLocalParts(new Date(now),timezone),date=new Date(Date.UTC(p.year,p.month-1,p.day));
+  let startDay=new Date(date),endDay=new Date(date);
+  if(range==="week"){const d=(date.getUTCDay()+6)%7;startDay.setUTCDate(date.getUTCDate()-d);endDay=new Date(startDay);endDay.setUTCDate(startDay.getUTCDate()+7)}
+  else if(range==="month"){startDay.setUTCDate(1);endDay=new Date(Date.UTC(p.year,p.month,1))}
+  else{endDay.setUTCDate(endDay.getUTCDate()+1)}
+  const start=automationLocalToUtc(startDay.getUTCFullYear(),startDay.getUTCMonth()+1,startDay.getUTCDate(),0,0,timezone);
+  const end=automationLocalToUtc(endDay.getUTCFullYear(),endDay.getUTCMonth()+1,endDay.getUTCDate(),0,0,timezone);
+  return {start,end};
+}
+
+async function exportPlannerPdf(env,chatId,range){
+  if(!executorBase(env)||!env.EXEC_TOKEN||String(env.EXEC_TOKEN).length<16)return "برای ساخت PDF، اتصال امن Executor در دسترس نیست."; 
+  const tz=String(env.TIMEZONE||"UTC"),bounds=plannerRangeBounds(range,tz),events=(await env.DB.prepare("SELECT id,title,notes,start_at,end_at,status FROM planner_events WHERE start_at<? AND end_at>? ORDER BY start_at LIMIT 250").bind(bounds.end,bounds.start).all()).results;
+  const title=range==="week"?"برنامه هفتگی":range==="month"?"برنامه ماهانه":"برنامه روزانه";
+  const payload={title,subtitle:"بازه "+new Date(bounds.start).toLocaleString("fa-IR",{timeZone:tz})+" تا "+new Date(bounds.end).toLocaleString("fa-IR",{timeZone:tz})+" · "+tz,events:events.map(x=>({title:x.title,notes:x.notes||"",status:x.status,start:new Date(x.start_at).toLocaleString("fa-IR",{timeZone:tz}),end:new Date(x.end_at).toLocaleTimeString("fa-IR",{timeZone:tz})}))};
+  const response=await fetch(executorBase(env)+"/planner-pdf",{method:"POST",headers:{"Authorization":"Bearer "+env.EXEC_TOKEN,"Content-Type":"application/json"},body:JSON.stringify(payload),signal:AbortSignal.timeout(25000)});
+  if(!response.ok)return "ساخت PDF ناموفق بود (کد "+response.status+").";
+  const bytes=await response.arrayBuffer();if(bytes.byteLength<100||bytes.byteLength>8*1024*1024)return "فایل PDF خروجی معتبر یا در اندازه مجاز نیست."; 
+  const ok=await sendBinaryDocument(env,chatId,"planner-"+range+".pdf",bytes,"application/pdf","گزارش "+title);
+  return ok?"فایل PDF "+title+" ساخته و در تلگرام ارسال شد.":"PDF ساخته شد اما ارسال تلگرام ناموفق بود."; 
+}
+
 async function toolPersonalPlanner(env,t,chatId){
   const action=String(t.action||"").toLowerCase(),now=Date.now(),tz=String(env.TIMEZONE||"UTC");
   const validRange=(from,to)=>Number.isFinite(from)&&Number.isFinite(to)&&to>from&&to-from<=370*86400000;
+  if(action==="export_pdf"){const range=["day","week","month"].includes(t.range)?t.range:"day";return await exportPlannerPdf(env,chatId,range)}
   if(action==="list"||action==="availability"){
     const from=Date.parse(t.from)||now,to=Date.parse(t.to)||from+7*86400000;if(!validRange(from,to))return "بازه زمانی نامعتبر است.";
     const rows=(await env.DB.prepare("SELECT id,title,start_at,end_at,status FROM planner_events WHERE start_at<? AND end_at>? AND status='scheduled' ORDER BY start_at LIMIT 250").bind(to,from).all()).results;
@@ -3022,6 +3046,13 @@ function extractFence(seg) {
   if (closed) return closed[1];
   const open = seg.match(/```[\w+#.-]*[ \t]*\r?\n([\s\S]*)$/);       // بلوک ناتمام (خروجی بریده‌شده)
   return open ? open[1] : null;
+}
+
+async function sendBinaryDocument(env,chatId,name,bytes,mimeType="application/pdf",caption=""){
+  const form=new FormData();form.append("chat_id",String(chatId));if(caption)form.append("caption",String(caption).slice(0,1000));
+  form.append("document",new Blob([bytes],{type:mimeType}),name);
+  const res=await fetch("https://api.telegram.org/bot"+env.TELEGRAM_TOKEN+"/sendDocument",{method:"POST",body:form});
+  const j=await res.json().catch(()=>null);return !!(j&&j.ok);
 }
 
 async function sendDocument(env, chatId, name, content, caption) {
