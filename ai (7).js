@@ -668,7 +668,7 @@ async function replanMissedGoalSession(env,eventId,now=Date.now()){
   const goal=await env.DB.prepare("SELECT deadline_at,weekly_minutes,status FROM planner_goals WHERE id=?").bind(event.goal_id).first();
   if(!goal||goal.status!=="active"||goal.deadline_at<=now)return null;
   const until=Math.min(goal.deadline_at,now+7*86400000),tz=await plannerTimezone(env);
-  const busy=(await env.DB.prepare("SELECT start_at,end_at FROM planner_events WHERE status='scheduled' AND start_at<? AND end_at>?").bind(until,now).all()).results;
+  const busy=await plannerBusyBlocks(env,now,until);
   const fmt=new Intl.DateTimeFormat("en-GB",{timeZone:tz,hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
   for(let start=Math.ceil((now+30*60000)/1800000)*1800000;start+60*60000<=until;start+=1800000){
     const p=Object.fromEntries(fmt.formatToParts(new Date(start)).map(x=>[x.type,x.value]));const h=Number(p.hour);
@@ -2434,7 +2434,7 @@ async function materializePlannerRoutines(env,now=Date.now()){
       const start=automationLocalToUtc(date.getUTCFullYear(),date.getUTCMonth()+1,date.getUTCDate(),Math.floor(r.start_minute/60),r.start_minute%60,tz),end=start+r.duration_minutes*60000;
       if(start<=now||start>=until)continue;
       const exists=await env.DB.prepare("SELECT 1 FROM planner_routine_instances WHERE routine_id=? AND start_at=?").bind(r.id,start).first();if(exists)continue;
-      const busy=await env.DB.prepare("SELECT 1 FROM planner_events WHERE status='scheduled' AND start_at<? AND end_at>? LIMIT 1").bind(end,start).first();if(busy)continue;
+      const busy=await plannerBusyBlocks(env,start,end);if(busy.length)continue;
       const eventId=crypto.randomUUID().replace(/-/g,"").slice(0,16),n=Date.now();
       await env.DB.batch([
         env.DB.prepare("INSERT INTO planner_events(id,title,notes,start_at,end_at,status,source,created_at,updated_at) VALUES(?,?,?,?,?,'scheduled','routine',?,?)").bind(eventId,r.title,"برنامه ثابت هفتگی",start,end,n,n),
