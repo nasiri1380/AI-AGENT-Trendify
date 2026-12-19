@@ -6,7 +6,7 @@ import { webcrypto } from "node:crypto";
 import { TextEncoder, TextDecoder } from "node:util";
 
 const source = await readFile(new URL("../ai.js", import.meta.url), "utf8");
-const moduleSource = source.replace("export default {", "globalThis.__worker = {");
+const moduleSource = source.replace(/^export default \{$/m, "globalThis.__worker = {");
 assert.notEqual(moduleSource, source, "Worker entry point must remain an ES module default export");
 
 const context = vm.createContext({
