@@ -70,6 +70,21 @@ test("webhook enforces a streaming request-body limit", async () => {
   assert.equal(response.status, 413);
 });
 
+test("unauthenticated dashboard requests are rejected before touching D1", async () => {
+  let databaseTouches = 0;
+  const env = {
+    OWNER_ID: "123456",
+    DB: { prepare() { databaseTouches++; throw new Error("D1 must not be touched"); } }
+  };
+  const response = await worker.fetch(
+    new Request("https://agent.example/api/dashboard/state"),
+    env,
+    {}
+  );
+  assert.equal(response.status, 401);
+  assert.equal(databaseTouches, 0);
+});
+
 test("valid but unsupported Telegram updates are acknowledged without database access", async () => {
   const response = await worker.fetch(request(JSON.stringify({ update_id: 123 }), secretHeaders), {
     WEBHOOK_SECRET: "unit-test-secret"
