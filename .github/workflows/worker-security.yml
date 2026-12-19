@@ -1,4 +1,4 @@
-name: Worker security checks # v2: rerun after VM harness fix
+name: Worker security checks # v3: dashboard auth-before-D1 regression test
 
 on:
   push:
