@@ -652,7 +652,8 @@ async function toolPersonalPlanner(env,t,chatId){
 
 async function runTool(env, t, chatId) {
   try {
-    if (t.tool === "personal_planner") return await toolPersonalPlanner(env, t, chatId);\n    if (t.tool === "web_search") return await toolWebSearch(env, String(t.query || "").slice(0, 200));
+    if (t.tool === "personal_planner") return await toolPersonalPlanner(env, t, chatId);
+    if (t.tool === "web_search") return await toolWebSearch(env, String(t.query || "").slice(0, 200));
     if (t.tool === "read_url") return await toolReadUrl(String(t.url || ""));
     if (t.tool === "browse") return await toolBrowse(env, chatId, t);
     if (t.tool === "delegate") return await toolDelegate(env, t);
