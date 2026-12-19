@@ -619,6 +619,21 @@ async function plannerTimezone(env){
   try{new Intl.DateTimeFormat("en-US",{timeZone:tz});return tz}catch{return "UTC"}
 }
 
+async function plannerBusyBlocks(env,from,to){
+  const events=(await env.DB.prepare("SELECT title,start_at,end_at FROM planner_events WHERE status='scheduled' AND start_at<? AND end_at>?").bind(to,from-4*3600000).all()).results;
+  const rules=(await env.DB.prepare("SELECT key,value FROM planner_preferences WHERE key LIKE 'recovery_buffer:%'").all()).results;
+  const blocks=[];
+  for(const event of events){
+    if(event.start_at<to&&event.end_at>from)blocks.push({start_at:event.start_at,end_at:event.end_at,title:event.title});
+    const title=String(event.title||"").toLocaleLowerCase();
+    for(const rule of rules){
+      const activity=rule.key.slice("recovery_buffer:".length).toLocaleLowerCase(),minutes=Math.max(0,Math.min(240,Number(rule.value)||0));
+      if(activity&&minutes&&title.includes(activity)){const start=event.end_at,end=start+minutes*60000;if(start<to&&end>from)blocks.push({start_at:start,end_at:end,title:"زمان استراحت پس از "+event.title})}
+    }
+  }
+  return blocks;
+}
+
 function plannerIsoWithOffset(ts,timezone){
   const p=automationLocalParts(new Date(ts),timezone),utc=Math.floor(ts/60000)*60000,local=Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute),offset=Math.round((local-utc)/60000),sign=offset>=0?"+":"-",abs=Math.abs(offset);
   return String(p.year).padStart(4,"0")+"-"+String(p.month).padStart(2,"0")+"-"+String(p.day).padStart(2,"0")+"T"+String(p.hour).padStart(2,"0")+":"+String(p.minute).padStart(2,"0")+":00"+sign+String(Math.floor(abs/60)).padStart(2,"0")+":"+String(abs%60).padStart(2,"0");
