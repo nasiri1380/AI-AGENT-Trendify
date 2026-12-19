@@ -35,3 +35,7 @@ This file is not a claim that the whole application has passed a penetration tes
 - Secret redaction in errors, logs, model prompts, and provider responses.
 - Rate limits and abuse controls for webhook, dashboard, and expensive AI operations.
 - Backup restore integrity and recovery drills.
+
+## Regression coverage added in this branch
+
+The automated test suite currently covers the public health response, fail-closed behavior when the webhook secret is absent, rejection of an incorrect webhook secret, and rejection of unauthenticated dashboard API requests before D1 initialization. These are focused regression tests, not complete integration or penetration coverage.
