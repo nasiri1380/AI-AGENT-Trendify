@@ -18,6 +18,53 @@ const KEEP_MESSAGES = 300;
 const MAX_TOOL_ROUNDS = 6;    // حداکثر دفعات استفاده از ابزار در هر پیام
 const DEADLINE_MS = 40000;    // بعد از این مدت دیگر ابزار جدید نمی‌خواهد و جمع‌بندی می‌کند
 const PENDING_TTL = 3600000;  // اعتبار درخواست‌های منتظر تأیید (۱ ساعت)
+const MAX_WEBHOOK_BYTES = 1024 * 1024;
+
+function constantTimeEqual(a, b) {
+  const left = new TextEncoder().encode(String(a));
+  const right = new TextEncoder().encode(String(b));
+  let diff = left.length ^ right.length;
+  const length = Math.max(left.length, right.length);
+  for (let i = 0; i < length; i++) diff |= (left[i] || 0) ^ (right[i] || 0);
+  return diff === 0;
+}
+
+async function readLimitedBody(request, maxBytes) {
+  const declared = Number(request.headers.get("Content-Length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    const error = new Error("Request body too large");
+    error.code = "BODY_TOO_LARGE";
+    throw error;
+  }
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        const error = new Error("Request body too large");
+        error.code = "BODY_TOO_LARGE";
+        throw error;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 const LEARN_MARK = "###LEARN###";
 const TOOL_MARK = "###TOOL###";
 const AI_ERR = "⚠️ AI_ERROR";
@@ -99,22 +146,44 @@ export default {
     if (request.method !== "POST") {
       return new Response("Agent is running.", { status: 200 });
     }
-    if (env.WEBHOOK_SECRET &&
-        request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
+    // Fail closed: a missing webhook secret must never expose an unauthenticated bot endpoint.
+    if (!env.WEBHOOK_SECRET) {
+      return new Response("Webhook secret is not configured", { status: 503 });
+    }
+    if (!constantTimeEqual(
+      request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "",
+      env.WEBHOOK_SECRET
+    )) {
       return new Response("Forbidden", { status: 403 });
+    }
+    if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("Content-Type") || "")) {
+      return new Response("Expected application/json", { status: 415 });
     }
 
     let notifyChat = null;
     let claimedUpdateId = null;
     let handlerFailed = false;
     try {
-      await ensureSchema(env);
-      const payload = await request.json();
-      const cq = payload.callback_query;
-      const msg = payload.message;
+      let payload;
+      try {
+        payload = JSON.parse(await readLimitedBody(request, MAX_WEBHOOK_BYTES));
+      } catch (err) {
+        const tooLarge = err && err.code === "BODY_TOO_LARGE";
+        return new Response(tooLarge ? "Payload too large" : "Invalid JSON", { status: tooLarge ? 413 : 400 });
+      }
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        return new Response("Invalid update", { status: 400 });
+      }
+      const cq = payload.callback_query && typeof payload.callback_query === "object" ? payload.callback_query : null;
+      const msg = payload.message && typeof payload.message === "object" ? payload.message : null;
+      if (cq && (!cq.message?.chat?.id || !cq.from?.id || typeof cq.data !== "string" || cq.data.length > 256)) {
+        return new Response("OK");
+      }
+      if (msg && !msg.chat?.id) return new Response("OK");
       const isImageMsg = !!(msg && (msg.photo || (msg.document && /^image\//.test(msg.document.mime_type || ""))));
       const isFileMsg = !!(msg && msg.document && !isImageMsg);
       if (!cq && !(msg && (msg.text || isImageMsg || isFileMsg))) return new Response("OK");
+      await ensureSchema(env);
 
       const chatId = String(cq ? cq.message?.chat?.id : msg.chat.id);
 
