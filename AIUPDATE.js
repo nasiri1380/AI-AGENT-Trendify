@@ -636,6 +636,24 @@ async function exportPlannerPdf(env,chatId,range){
   return ok?"فایل PDF "+title+" ساخته و در تلگرام ارسال شد.":"PDF ساخته شد اما ارسال تلگرام ناموفق بود."; 
 }
 
+async function replanMissedGoalSession(env,eventId,now=Date.now()){
+  const event=await env.DB.prepare("SELECT id,title,goal_id FROM planner_events WHERE id=?").bind(eventId).first();
+  if(!event||!event.goal_id)return null;
+  const goal=await env.DB.prepare("SELECT deadline_at,weekly_minutes,status FROM planner_goals WHERE id=?").bind(event.goal_id).first();
+  if(!goal||goal.status!=="active"||goal.deadline_at<=now)return null;
+  const until=Math.min(goal.deadline_at,now+7*86400000),tz=String(env.TIMEZONE||"UTC");
+  const busy=(await env.DB.prepare("SELECT start_at,end_at FROM planner_events WHERE status='scheduled' AND start_at<? AND end_at>?").bind(until,now).all()).results;
+  const fmt=new Intl.DateTimeFormat("en-GB",{timeZone:tz,hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+  for(let start=Math.ceil((now+30*60000)/1800000)*1800000;start+60*60000<=until;start+=1800000){
+    const p=Object.fromEntries(fmt.formatToParts(new Date(start)).map(x=>[x.type,x.value]));const h=Number(p.hour);
+    if(h<9||h>=21||busy.some(x=>start<x.end_at&&start+60*60000>x.start_at))continue;
+    const id=crypto.randomUUID().replace(/-/g,"").slice(0,16),n=Date.now();
+    await env.DB.prepare("INSERT INTO planner_events(id,title,notes,start_at,end_at,status,source,goal_id,created_at,updated_at) VALUES(?,?,?,?,?,'scheduled','replan',?,?,?)").bind(id,event.title,"زمان جایگزین برای جلسه انجام‌نشده",start,start+60*60000,event.goal_id,n,n).run();
+    return {id,start_at:start,end_at:start+60*60000};
+  }
+  return null;
+}
+
 async function toolPersonalPlanner(env,t,chatId){
   const action=String(t.action||"").toLowerCase(),now=Date.now(),tz=String(env.TIMEZONE||"UTC");
   const validRange=(from,to)=>Number.isFinite(from)&&Number.isFinite(to)&&to>from&&to-from<=370*86400000;
@@ -677,7 +695,7 @@ async function toolPersonalPlanner(env,t,chatId){
   }
   if(action==="complete"){
     const id=String(t.id||""),status=t.status==="done"?"done":t.status==="skipped"?"skipped":"",reason=String(t.reason||"").trim().slice(0,1000);if(!id||!status)return "شناسه و status لازم است.";if(status==="skipped"&&!reason)return "برای ثبت انجام‌نشدن، دلیل را از کاربر بپرس.";
-    const r=await env.DB.prepare("UPDATE planner_events SET status=?,updated_at=? WHERE id=? AND status='scheduled'").bind(status,now,id).run();if(!(r.meta?.changes>0))return "برنامه پیدا نشد یا قبلاً بسته شده است.";await env.DB.prepare("INSERT INTO planner_logs(event_id,outcome,reason,created_at) VALUES(?,?,?,?)").bind(id,status,reason,now).run();return "نتیجه برنامه ثبت شد.";
+    const r=await env.DB.prepare("UPDATE planner_events SET status=?,updated_at=? WHERE id=? AND status='scheduled'").bind(status,now,id).run();if(!(r.meta?.changes>0))return "برنامه پیدا نشد یا قبلاً بسته شده است.";await env.DB.prepare("INSERT INTO planner_logs(event_id,outcome,reason,created_at) VALUES(?,?,?,?)").bind(id,status,reason,now).run();const moved=status==="skipped"?await replanMissedGoalSession(env,id,now):null;return moved?"نتیجه ثبت شد؛ جلسه جایگزین در "+new Date(moved.start_at).toLocaleString("fa-IR",{timeZone:tz})+" قرار گرفت.":"نتیجه برنامه ثبت شد.";
   }
   return "اقدام مدیر برنامه نامعتبر است.";
 }
@@ -2396,7 +2414,7 @@ await env.DB.prepare("INSERT INTO planner_events(id,title,notes,start_at,end_at,
 let plannerMatch=p.match(/^planner\/([a-f0-9]+)\/complete$/);if(m==="POST"&&plannerMatch){
 const status=b.status==="done"?"done":b.status==="skipped"?"skipped":"";if(!status)return bad("وضعیت نامعتبر است");const reason=String(b.reason||"").trim().slice(0,1000);if(status==="skipped"&&!reason)return bad("برای ثبت انجام‌نشدن، دلیل لازم است");
 const row=await env.DB.prepare("SELECT id FROM planner_events WHERE id=? AND status='scheduled'").bind(plannerMatch[1]).first();if(!row)return bad("برنامه پیدا نشد یا قبلاً بسته شده",404);
-await env.DB.batch([env.DB.prepare("UPDATE planner_events SET status=?,updated_at=? WHERE id=?").bind(status,Date.now(),plannerMatch[1]),env.DB.prepare("INSERT INTO planner_logs(event_id,outcome,reason,created_at) VALUES(?,?,?,?)").bind(plannerMatch[1],status,reason,Date.now())]);return dashJSON({ok:true})
+await env.DB.batch([env.DB.prepare("UPDATE planner_events SET status=?,updated_at=? WHERE id=?").bind(status,Date.now(),plannerMatch[1]),env.DB.prepare("INSERT INTO planner_logs(event_id,outcome,reason,created_at) VALUES(?,?,?,?)").bind(plannerMatch[1],status,reason,Date.now())]);const replacement=status==="skipped"?await replanMissedGoalSession(env,plannerMatch[1]):null;return dashJSON({ok:true,replacement})
 }
 if(m==="GET"&&p==="state"){
 const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));
