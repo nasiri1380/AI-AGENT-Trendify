@@ -604,8 +604,8 @@ function isPrivateBrowserHost(host) {
       h.endsWith(".local") || h.endsWith(".internal") ||
       h === "metadata" || h.startsWith("metadata.") ||
       h === "::" || h === "::1" || h.startsWith("::ffff:") ||
-      h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:") ||
-      h.startsWith("ff") || h === "2001:db8::") return true;
+      /^f[cd][0-9a-f]{2}:/i.test(h) || h.startsWith("fe80:") ||
+      /^ff[0-9a-f]*:/i.test(h) || h.startsWith("2001:db8:")) return true;
   const p = h.split(".");
   if (p.length !== 4 || !p.every(x => x !== "" && /^\d+$/.test(x) && Number.isInteger(Number(x)) && Number(x) >= 0 && Number(x) <= 255)) return false;
   const a = Number(p[0]), b = Number(p[1]), third = Number(p[2]);
@@ -613,7 +613,7 @@ function isPrivateBrowserHost(host) {
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && (b === 0 || b === 168)) ||
+    (a === 192 && (b === 0 || b === 2 || b === 168)) ||
     (a === 198 && (b === 18 || b === 19)) ||
     (a === 198 && b === 51 && third === 100) ||
     (a === 203 && b === 0 && third === 113);
