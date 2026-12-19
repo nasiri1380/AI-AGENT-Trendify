@@ -598,15 +598,25 @@ async function notifyTool(env, chatId, t) {
 
 
 function isPrivateBrowserHost(host) {
-  let h = String(host || "").toLowerCase();
+  let h = String(host || "").toLowerCase().replace(/\.$/, "");
   if (h.startsWith("[") && h.endsWith("]")) h = h.slice(1, -1);
-  if (h === "localhost" || h === "::1" || h.startsWith("::ffff:") || h.endsWith(".local") || h.endsWith(".internal") || h === "0.0.0.0") return true;
-  if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:")) return true;
+  if (!h || h === "localhost" || h.endsWith(".localhost") ||
+      h.endsWith(".local") || h.endsWith(".internal") ||
+      h === "metadata" || h.startsWith("metadata.") ||
+      h === "::" || h === "::1" || h.startsWith("::ffff:") ||
+      h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:") ||
+      h.startsWith("ff") || h === "2001:db8::") return true;
   const p = h.split(".");
-  if (p.length !== 4 || !p.every(x => x !== "" && Number.isInteger(Number(x)) && Number(x) >= 0 && Number(x) <= 255)) return false;
-  const a = Number(p[0]), b = Number(p[1]);
-  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  if (p.length !== 4 || !p.every(x => x !== "" && /^\d+$/.test(x) && Number.isInteger(Number(x)) && Number(x) >= 0 && Number(x) <= 255)) return false;
+  const a = Number(p[0]), b = Number(p[1]), third = Number(p[2]);
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && (b === 0 || b === 168)) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && third === 100) ||
+    (a === 203 && b === 0 && third === 113);
 }
 
 
@@ -926,21 +936,33 @@ async function toolWebSearch(env, query) {
   return out.trim() || "نتیجه‌ای پیدا نشد.";
 }
 
-async function toolReadUrl(url) {
-  if (!/^https?:\/\//i.test(url)) return "فقط آدرس http/https پشتیبانی می‌شود.";
+async function toolReadUrl(inputUrl) {
+  let target;
+  try { target = new URL(String(inputUrl || "")); } catch { return "آدرس صفحه نامعتبر است."; }
+  if ((target.protocol !== "https:" && target.protocol !== "http:") ||
+      target.username || target.password || isPrivateBrowserHost(target.hostname) ||
+      (target.port && target.port !== "80" && target.port !== "443")) {
+    return "فقط آدرس عمومی HTTP/HTTPS بدون اطلاعات ورود و پورت غیرمعمول مجاز است.";
+  }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 8000);
   try {
-    const res = await fetch(url, {
+    // Do not follow redirects: a public URL must not redirect this fetch into a
+    // private, loopback, link-local, or metadata endpoint.
+    const res = await fetch(target.href, {
       signal: ctl.signal,
-      redirect: "follow",
+      redirect: "manual",
       headers: { "User-Agent": "Mozilla/5.0 (compatible; TelegramAIAgent/2.0)" }
     });
+    if (res.status >= 300 && res.status < 400) {
+      try { await res.body?.cancel(); } catch {}
+      return "صفحه به آدرس دیگری هدایت می‌شود؛ برای جلوگیری از دسترسی ناخواسته به شبکه داخلی، تغییرمسیر خودکار دنبال نمی‌شود.";
+    }
     if (!res.ok) return `خطا در خواندن صفحه (HTTP ${res.status})`;
     const type = res.headers.get("content-type") || "";
     if (!/text|json|xml/i.test(type)) return `نوع محتوا پشتیبانی نمی‌شود: ${type}`;
     let body = await readCapped(res, 150000);
-    if (/(^|\.)youtube\.com$/i.test(new URL(url).hostname)) {
+    if (/(^|\.)youtube\.com$/i.test(target.hostname)) {
       const m = body.match(/feeds\/videos\.xml\?channel_id=([A-Za-z0-9_-]+)/) ||
         body.match(/"(?:channelId|externalId|browseId)":"(UC[A-Za-z0-9_-]{20,})"/);
       if (m) {
@@ -957,6 +979,8 @@ async function toolReadUrl(url) {
       .replace(/\s+/g, " ")
       .trim();
     return body.slice(0, 6000) || "صفحه محتوای متنی نداشت.";
+  } catch (e) {
+    return "خواندن صفحه ناموفق بود: " + String(e?.message || e).slice(0, 180);
   } finally {
     clearTimeout(timer);
   }
@@ -2182,7 +2206,7 @@ async function runDueAutomations(env,scheduledTime) {
   }
 }
 
-async function dashboardApi(req,env,url){try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await req.text()}catch{return dashJSON({error:"بدنه نامعتبر"},400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
+async async function dashboardApi(req,env,url){const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await req.text()}catch{return dashJSON({error:"بدنه نامعتبر"},400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
 if(m==="GET"&&p==="state"){
 const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));
 const rows=await env.DB.prepare("SELECT provider,secret_enc,enabled FROM model_settings").all().catch(()=>({results:[]}));
