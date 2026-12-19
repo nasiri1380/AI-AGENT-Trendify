@@ -36,3 +36,12 @@ test("non-POST probes do not enter the Telegram webhook handler", async () => {
   }), {}, {});
   assert.equal(response.status, 200);
 });
+
+test("dashboard rejects missing Telegram Mini App initData before database access", async () => {
+  const response = await worker.fetch(new Request(
+    "https://agent.example.workers.dev/api/dashboard/state",
+    { method: "GET" }
+  ), {}, {});
+  assert.equal(response.status, 401);
+  assert.match(await response.text(), /نشست نامعتبر/);
+});
