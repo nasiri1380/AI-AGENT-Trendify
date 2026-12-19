@@ -11,6 +11,7 @@
 - Dashboard HTML uses a per-response nonce, a restrictive Content Security Policy, `no-store`, `nosniff`, and a one-hour Telegram Web App init-data age limit.
 - Dashboard API validates Telegram Web App HMAC, rejects duplicate init-data fields and invalid timestamps/user IDs, checks the owner ID, and only then initializes or queries D1.
 - Stored service credentials use AES-GCM encryption; never log or commit secret values.
+- The direct URL reader validates schemes, rejects credentials/private and metadata-style hosts, restricts ports, and refuses redirects to prevent redirect-based SSRF.
 
 ## Automated checks
 
@@ -23,6 +24,8 @@ node --check "ai (7).js"
 cmp -s ai.js AIUPDATE.js
 cmp -s ai.js "ai (7).js"
 node --test tests/worker-security.test.mjs
+
+The tests also verify private-address rejection and that public-page redirects are not followed.
 ```
 
 ## Required production verification (not safely inferable from static code)
