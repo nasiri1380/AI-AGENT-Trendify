@@ -2387,6 +2387,7 @@ async function materializePlannerRoutines(env,now=Date.now()){
 
 async function runDuePlannerReminders(env,scheduledTime){
   const now=Number(scheduledTime)||Date.now();
+  await materializePlannerRoutines(env,now);
   const due=(await env.DB.prepare("SELECT id,chat_id,title,message FROM planner_reminders WHERE sent_at IS NULL AND remind_at<=? ORDER BY remind_at LIMIT 20").bind(now).all()).results;
   for(const item of due){
     const claim=await env.DB.prepare("UPDATE planner_reminders SET sent_at=? WHERE id=? AND sent_at IS NULL").bind(now,item.id).run();
