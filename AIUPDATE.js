@@ -2392,15 +2392,15 @@ async function runDueAutomations(env,scheduledTime) {
 
 async function dashboardApi(req,env,url){const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await req.text()}catch{return dashJSON({error:"بدنه نامعتبر"},400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
 if(m==="GET"&&p==="planner"){
-const range=url.searchParams.get("range")||"day",now=new Date(),start=new Date(now),end=new Date(now);
-if(range==="week"){const d=(now.getDay()+6)%7;start.setDate(now.getDate()-d);start.setHours(0,0,0,0);end.setTime(start.getTime()+7*86400000)}
-else if(range==="month"){start.setDate(1);start.setHours(0,0,0,0);end.setFullYear(start.getFullYear(),start.getMonth()+1,1)}
-else{start.setHours(0,0,0,0);end.setTime(start.getTime()+86400000)}
+const range=["day","week","month"].includes(url.searchParams.get("range"))?url.searchParams.get("range"):"day",bounds=plannerRangeBounds(range,String(env.TIMEZONE||"UTC"));
+const start={getTime:()=>bounds.start},end={getTime:()=>bounds.end};
 const items=(await env.DB.prepare("SELECT id,title,notes,start_at,end_at,status,goal_id FROM planner_events WHERE start_at>=? AND start_at<? ORDER BY start_at").bind(start.getTime(),end.getTime()).all()).results;
-const logs=(await env.DB.prepare("SELECT outcome,reason,created_at FROM planner_logs ORDER BY created_at DESC LIMIT 100").all()).results;
-const insights=[];const skipped=logs.filter(x=>x.outcome==="skipped"&&x.reason);
-if(skipped.length>=3){const counts={};for(const x of skipped){const k=x.reason.slice(0,80);counts[k]=(counts[k]||0)+1}const top=Object.entries(counts).sort((a,b)=>b[1]-a[1])[0];if(top)insights.push({text:"دلیل پرتکرار انجام‌نشدن برنامه‌ها: "+top[0]+" ("+top[1]+" بار). برای نتیجه‌گیری دقیق‌تر داده بیشتری جمع می‌کنم."})}
-return dashJSON({range,items,insights})
+const logs=(await env.DB.prepare("SELECT l.outcome,l.reason,l.created_at,e.start_at,e.title FROM planner_logs l LEFT JOIN planner_events e ON e.id=l.event_id ORDER BY l.created_at DESC LIMIT 200").all()).results;
+const insights=[],skipped=logs.filter(x=>x.outcome==="skipped"&&x.reason);
+if(skipped.length>=3){const counts={};for(const x of skipped){const k=x.reason.slice(0,80);counts[k]=(counts[k]||0)+1}const top=Object.entries(counts).sort((a,b)=>b[1]-a[1])[0];if(top)insights.push({text:"دلیل پرتکرار انجام‌نشدن: "+top[0]+" ("+top[1]+" بار)."});}
+if(skipped.length>=5){const hours={};for(const x of skipped){if(!x.start_at)continue;const p=automationLocalParts(new Date(x.start_at),String(env.TIMEZONE||"UTC"));const k=String(p.hour).padStart(2,"0")+":00";hours[k]=(hours[k]||0)+1}const top=Object.entries(hours).sort((a,b)=>b[1]-a[1])[0];if(top&&top[1]>=3)insights.push({text:"الگوی زمانی احتمالی: بیشترین کارهای انجام‌نشده حوالی ساعت "+top[0]+" بوده‌اند ("+top[1]+" مورد). فعلاً آن را فرضیه می‌دانم، نه نتیجه قطعی."})}
+const goals=(await env.DB.prepare("SELECT id,title,description,deadline_at,weekly_minutes,status FROM planner_goals WHERE status='active' ORDER BY deadline_at LIMIT 50").all()).results;
+return dashJSON({range,items,insights,goals})
 }
 if(m==="POST"&&p==="planner/pdf"){const range=["day","week","month"].includes(b.range)?b.range:"day";const result=await exportPlannerPdf(env,String(env.OWNER_ID),range);return dashJSON({ok:!result.includes("ناموفق")&&!result.includes("در دسترس نیست"),message:result})}
 if(m==="POST"&&p==="planner"){
