@@ -1378,12 +1378,8 @@ async function handleCommand(env, chatId, text, msgId) {
         : "خطا در بکاپ: " + ok);
     }
 
-    case "/restore": {
-      const r = await restoreFromGitHub(env).catch((e) => e.message);
-      return send(env, chatId, typeof r === "object"
-        ? `بازگردانی شد ✅ (${r.skills} اسکیل، ${r.memories} حافظه، ${r.agentMemories||0} حافظه تخصصی، ${r.automations||0} اتوماسیون، ${r.models||0} تنظیم مدل${r.persona ? "، شخصیت" : ""})`
-        : "خطا در بازگردانی: " + r);
-    }
+    case "/restore":
+      return requestRestoreApproval(env, chatId);
 
     case "/connect": {
       const p = arg.split(/\s+/).filter(Boolean);
@@ -1894,7 +1890,7 @@ async function ghDelete(env, path, sha) {
   });
 }
 
-async function backupToGitHub(env) {
+async function backupToGitHub(env, prefix = "") {
   if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return false;
   const [memories, skills, persona, profilesRaw, activePersona, agentMemories, automations, modelSettings] = await Promise.all([
     env.DB.prepare("SELECT content,category FROM memories ORDER BY id").all(),
@@ -1919,11 +1915,34 @@ async function backupToGitHub(env) {
     "models.json": JSON.stringify(modelSettings.results, null, 2)
   };
   for (const x of skills.results) files[`skills/${slug(x.name)}.md`] = `# ${x.name}\n\n${x.instructions}\n`;
-  for (const [path, content] of Object.entries(files)) await ghWrite(env, path, content);
-  for (const f of await ghList(env, "skills")) {
-    if (f.name.endsWith(".md") && !(f.path in files)) await ghDelete(env, f.path, f.sha);
+  const targetFiles = prefix ? Object.fromEntries(Object.entries(files).map(([path, content]) => [prefix + path, content])) : files;
+  for (const [path, content] of Object.entries(targetFiles)) await ghWrite(env, path, content);
+  // A restore safety snapshot is immutable: never run the normal stale-skill cleanup in it.
+  if (!prefix) {
+    for (const f of await ghList(env, "skills")) {
+      if (f.name.endsWith(".md") && !(f.path in files)) await ghDelete(env, f.path, f.sha);
+    }
   }
   return true;
+}
+
+async function requestRestoreApproval(env, chatId) {
+  if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return send(env, chatId, "اتصال GitHub برای بازیابی بکاپ تنظیم نشده است.");
+  try {
+    const [memories, skills, personas, agentMemories, automations, models] = await Promise.all([
+      ghRead(env, "memories.json"), ghRead(env, "skills.json"), ghRead(env, "personas.json"),
+      ghRead(env, "agent_memories.json"), ghRead(env, "automations.json"), ghRead(env, "models.json")
+    ]);
+    if (![memories, skills, personas, agentMemories, automations, models].some(Boolean)) {
+      return send(env, chatId, "هیچ بکاپ قابل‌بازیابی در GitHub پیدا نشد.");
+    }
+    const id = await createPending(env, chatId, "restore", {});
+    return send(env, chatId,
+      "⚠️ بازیابی بکاپ، داده‌های فعلی حافظه، اسکیل‌ها، شخصیت، تیم و اتوماسیون را با نسخه GitHub جایگزین می‌کند.\n\nقبل از بازیابی، یک نسخه ایمنی زمان‌دار از وضعیت فعلی در پوشه restore-safety ذخیره می‌کنم. ادامه بدهم؟",
+      buttons(id, "✅ تأیید بازیابی", "❌ لغو"));
+  } catch (e) {
+    return send(env, chatId, "بررسی بکاپ ناموفق بود: " + String(e?.message || e).slice(0, 350));
+  }
 }
 
 async function restoreFromGitHub(env) {
@@ -2577,7 +2596,21 @@ async function handleCallback(env, cq) {
   await env.DB.prepare("DELETE FROM pending WHERE id = ?").bind(id).run(); // جلوگیری از اجرای دوباره
 
   const payload = JSON.parse(row.payload);
-  if (act !== "ap" && row.kind !== "improvement" && row.kind !== "rollback") return send(env, chatId, "لغو شد ❌");
+  if (act !== "ap" && row.kind !== "improvement" && row.kind !== "rollback" && row.kind !== "restore") return send(env, chatId, "لغو شد ❌");
+
+  if (row.kind === "restore") {
+    if (act !== "ap") return send(env, chatId, "بازگردانی لغو شد؛ هیچ داده‌ای تغییر نکرد.");
+    try {
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const safetyPath = `restore-safety/${stamp}/`;
+      const saved = await backupToGitHub(env, safetyPath);
+      if (!saved) throw new Error("ساخت نسخه پشتیبان ایمنی ممکن نشد؛ هیچ داده‌ای بازیابی نشد.");
+      const restored = await restoreFromGitHub(env);
+      return send(env, chatId, `بازیابی تأییدشده انجام شد ✅\n${restored.skills} اسکیل · ${restored.memories} حافظه · ${restored.agentMemories} حافظه تیم · ${restored.automations} اتوماسیون · ${restored.models} تنظیم مدل\nنسخه قبل از بازیابی در GitHub ذخیره شد: ${safetyPath}`);
+    } catch (e) {
+      return send(env, chatId, "بازیابی ناموفق بود: " + String(e?.message || e).slice(0, 450));
+    }
+  }
 
   if (row.kind === "rollback") {
     if(act!=="ap")return send(env,chatId,"بازگردانی لغو شد.");
