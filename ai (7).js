@@ -2011,7 +2011,33 @@ async function restoreFromGitHub(env) {
 const dashJSON=(v,s=200)=>new Response(JSON.stringify(v),{status:s,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
 async function dashSign(k,m){const x=await crypto.subtle.importKey("raw",k,{name:"HMAC",hash:"SHA-256"},false,["sign"]);return new Uint8Array(await crypto.subtle.sign("HMAC",x,new TextEncoder().encode(m)))}
 const dashHex=a=>Array.from(a,x=>x.toString(16).padStart(2,"0")).join("");
-async function dashAuth(env,raw){if(!raw||raw.length>4096)return null;const p=new URLSearchParams(raw),h=p.get("hash");if(!h)return null;p.delete("hash");const data=[...p.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(x=>x[0]+"="+x[1]).join("\n");const k=await dashSign(new TextEncoder().encode("WebAppData"),String(env.TELEGRAM_TOKEN||""));const sig=dashHex(await dashSign(k,data));if(sig.length!==h.length)return null;let z=0;for(let i=0;i<sig.length;i++)z|=sig.charCodeAt(i)^h.charCodeAt(i);if(z)return null;const age=Date.now()/1000-Number(p.get("auth_date")||0);if(age< -60||age>3600)return null;try{const u=JSON.parse(p.get("user")||"null");return u&&u.id?u:null}catch{return null}}
+async function dashAuth(env, raw) {
+  if (!raw || raw.length > 4096) return null;
+  const p = new URLSearchParams(raw);
+  const hash = p.get("hash");
+  if (!hash || !/^[0-9a-f]{64}$/i.test(hash)) return null;
+  p.delete("hash");
+  const entries = [...p.entries()];
+  const seen = new Set();
+  for (const [key] of entries) {
+    if (seen.has(key)) return null;
+    seen.add(key);
+  }
+  const authDate = Number(p.get("auth_date"));
+  if (!Number.isSafeInteger(authDate)) return null;
+  const data = entries.sort((a, b) => a[0].localeCompare(b[0]))
+    .map(x => x[0] + "=" + x[1]).join("\n");
+  const key = await dashSign(new TextEncoder().encode("WebAppData"), String(env.TELEGRAM_TOKEN || ""));
+  const signature = dashHex(await dashSign(key, data));
+  if (!constantTimeEqual(signature, hash.toLowerCase())) return null;
+  const age = Date.now() / 1000 - authDate;
+  if (age < -60 || age > 3600) return null;
+  try {
+    const user = JSON.parse(p.get("user") || "null");
+    const id = Number(user?.id);
+    return user && Number.isSafeInteger(id) && id > 0 ? user : null;
+  } catch { return null; }
+}
 function dashboardPage() {
   const nonce = toB64(crypto.getRandomValues(new Uint8Array(16)));
   const html = `<!doctype html>
@@ -2228,7 +2254,7 @@ async function runDueAutomations(env,scheduledTime) {
   }
 }
 
-async function dashboardApi(req,env,url){try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await req.text()}catch{return dashJSON({error:"بدنه نامعتبر"},400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
+async function dashboardApi(req,env,url){const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await req.text()}catch{return dashJSON({error:"بدنه نامعتبر"},400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
 if(m==="GET"&&p==="state"){
 const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));
 const rows=await env.DB.prepare("SELECT provider,secret_enc,enabled FROM model_settings").all().catch(()=>({results:[]}));
