@@ -18,6 +18,53 @@ const KEEP_MESSAGES = 300;
 const MAX_TOOL_ROUNDS = 6;    // حداکثر دفعات استفاده از ابزار در هر پیام
 const DEADLINE_MS = 40000;    // بعد از این مدت دیگر ابزار جدید نمی‌خواهد و جمع‌بندی می‌کند
 const PENDING_TTL = 3600000;  // اعتبار درخواست‌های منتظر تأیید (۱ ساعت)
+const MAX_WEBHOOK_BYTES = 1024 * 1024;
+
+function constantTimeEqual(a, b) {
+  const left = new TextEncoder().encode(String(a));
+  const right = new TextEncoder().encode(String(b));
+  let diff = left.length ^ right.length;
+  const length = Math.max(left.length, right.length);
+  for (let i = 0; i < length; i++) diff |= (left[i] || 0) ^ (right[i] || 0);
+  return diff === 0;
+}
+
+async function readLimitedBody(request, maxBytes) {
+  const declared = Number(request.headers.get("Content-Length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    const error = new Error("Request body too large");
+    error.code = "BODY_TOO_LARGE";
+    throw error;
+  }
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        const error = new Error("Request body too large");
+        error.code = "BODY_TOO_LARGE";
+        throw error;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 const LEARN_MARK = "###LEARN###";
 const TOOL_MARK = "###TOOL###";
 const AI_ERR = "⚠️ AI_ERROR";
@@ -99,22 +146,44 @@ export default {
     if (request.method !== "POST") {
       return new Response("Agent is running.", { status: 200 });
     }
-    if (env.WEBHOOK_SECRET &&
-        request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
+    // Fail closed: a missing webhook secret must never expose an unauthenticated bot endpoint.
+    if (!env.WEBHOOK_SECRET) {
+      return new Response("Webhook secret is not configured", { status: 503 });
+    }
+    if (!constantTimeEqual(
+      request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "",
+      env.WEBHOOK_SECRET
+    )) {
       return new Response("Forbidden", { status: 403 });
+    }
+    if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("Content-Type") || "")) {
+      return new Response("Expected application/json", { status: 415 });
     }
 
     let notifyChat = null;
     let claimedUpdateId = null;
     let handlerFailed = false;
     try {
-      await ensureSchema(env);
-      const payload = await request.json();
-      const cq = payload.callback_query;
-      const msg = payload.message;
+      let payload;
+      try {
+        payload = JSON.parse(await readLimitedBody(request, MAX_WEBHOOK_BYTES));
+      } catch (err) {
+        const tooLarge = err && err.code === "BODY_TOO_LARGE";
+        return new Response(tooLarge ? "Payload too large" : "Invalid JSON", { status: tooLarge ? 413 : 400 });
+      }
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        return new Response("Invalid update", { status: 400 });
+      }
+      const cq = payload.callback_query && typeof payload.callback_query === "object" ? payload.callback_query : null;
+      const msg = payload.message && typeof payload.message === "object" ? payload.message : null;
+      if (cq && (!cq.message?.chat?.id || !cq.from?.id || typeof cq.data !== "string" || cq.data.length > 256)) {
+        return new Response("OK");
+      }
+      if (msg && !msg.chat?.id) return new Response("OK");
       const isImageMsg = !!(msg && (msg.photo || (msg.document && /^image\//.test(msg.document.mime_type || ""))));
       const isFileMsg = !!(msg && msg.document && !isImageMsg);
       if (!cq && !(msg && (msg.text || isImageMsg || isFileMsg))) return new Response("OK");
+      await ensureSchema(env);
 
       const chatId = String(cq ? cq.message?.chat?.id : msg.chat.id);
 
@@ -575,15 +644,25 @@ async function notifyTool(env, chatId, t) {
 
 
 function isPrivateBrowserHost(host) {
-  let h = String(host || "").toLowerCase();
+  let h = String(host || "").toLowerCase().replace(/\.$/, "");
   if (h.startsWith("[") && h.endsWith("]")) h = h.slice(1, -1);
-  if (h === "localhost" || h === "::1" || h.startsWith("::ffff:") || h.endsWith(".local") || h.endsWith(".internal") || h === "0.0.0.0") return true;
-  if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:")) return true;
+  if (!h || h === "localhost" || h.endsWith(".localhost") ||
+      h.endsWith(".local") || h.endsWith(".internal") ||
+      h === "metadata" || h.startsWith("metadata.") ||
+      h === "::" || h === "::1" || h.startsWith("::ffff:") ||
+      /^f[cd][0-9a-f]{2}:/i.test(h) || h.startsWith("fe80:") ||
+      /^ff[0-9a-f]*:/i.test(h) || h.startsWith("2001:db8:")) return true;
   const p = h.split(".");
-  if (p.length !== 4 || !p.every(x => x !== "" && Number.isInteger(Number(x)) && Number(x) >= 0 && Number(x) <= 255)) return false;
-  const a = Number(p[0]), b = Number(p[1]);
-  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  if (p.length !== 4 || !p.every(x => x !== "" && /^\d+$/.test(x) && Number.isInteger(Number(x)) && Number(x) >= 0 && Number(x) <= 255)) return false;
+  const a = Number(p[0]), b = Number(p[1]), third = Number(p[2]);
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && (b === 0 || b === 2 || b === 168)) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && third === 100) ||
+    (a === 203 && b === 0 && third === 113);
 }
 
 
@@ -903,21 +982,32 @@ async function toolWebSearch(env, query) {
   return out.trim() || "نتیجه‌ای پیدا نشد.";
 }
 
-async function toolReadUrl(url) {
-  if (!/^https?:\/\//i.test(url)) return "فقط آدرس http/https پشتیبانی می‌شود.";
+async function toolReadUrl(inputUrl) {
+  let target;
+  try { target = new URL(String(inputUrl || "")); } catch { return "آدرس صفحه نامعتبر است."; }
+  if ((target.protocol !== "https:" && target.protocol !== "http:") ||
+      target.username || target.password || isPrivateBrowserHost(target.hostname) ||
+      (target.port && target.port !== "80" && target.port !== "443")) {
+    return "فقط آدرس عمومی HTTP/HTTPS بدون اطلاعات ورود و پورت غیرمعمول مجاز است.";
+  }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 8000);
   try {
-    const res = await fetch(url, {
+    // Never follow a redirect from a public URL into an internal or metadata endpoint.
+    const res = await fetch(target.href, {
       signal: ctl.signal,
-      redirect: "follow",
+      redirect: "manual",
       headers: { "User-Agent": "Mozilla/5.0 (compatible; TelegramAIAgent/2.0)" }
     });
+    if (res.status >= 300 && res.status < 400) {
+      try { await res.body?.cancel(); } catch {}
+      return "تغییرمسیر خودکار دنبال نشد تا آدرس عمومی به شبکه داخلی هدایت نشود.";
+    }
     if (!res.ok) return `خطا در خواندن صفحه (HTTP ${res.status})`;
     const type = res.headers.get("content-type") || "";
     if (!/text|json|xml/i.test(type)) return `نوع محتوا پشتیبانی نمی‌شود: ${type}`;
     let body = await readCapped(res, 150000);
-    if (/(^|\.)youtube\.com$/i.test(new URL(url).hostname)) {
+    if (/(^|\.)youtube\.com$/i.test(target.hostname)) {
       const m = body.match(/feeds\/videos\.xml\?channel_id=([A-Za-z0-9_-]+)/) ||
         body.match(/"(?:channelId|externalId|browseId)":"(UC[A-Za-z0-9_-]{20,})"/);
       if (m) {
@@ -934,6 +1024,8 @@ async function toolReadUrl(url) {
       .replace(/\s+/g, " ")
       .trim();
     return body.slice(0, 6000) || "صفحه محتوای متنی نداشت.";
+  } catch (e) {
+    return "خواندن صفحه ناموفق بود: " + String(e?.message || e).slice(0, 180);
   } finally {
     clearTimeout(timer);
   }
@@ -1942,7 +2034,33 @@ async function restoreFromGitHub(env) {
 const dashJSON=(v,s=200)=>new Response(JSON.stringify(v),{status:s,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
 async function dashSign(k,m){const x=await crypto.subtle.importKey("raw",k,{name:"HMAC",hash:"SHA-256"},false,["sign"]);return new Uint8Array(await crypto.subtle.sign("HMAC",x,new TextEncoder().encode(m)))}
 const dashHex=a=>Array.from(a,x=>x.toString(16).padStart(2,"0")).join("");
-async function dashAuth(env,raw){if(!raw||raw.length>4096)return null;const p=new URLSearchParams(raw),h=p.get("hash");if(!h)return null;p.delete("hash");const data=[...p.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(x=>x[0]+"="+x[1]).join("\n");const k=await dashSign(new TextEncoder().encode("WebAppData"),String(env.TELEGRAM_TOKEN||""));const sig=dashHex(await dashSign(k,data));if(sig.length!==h.length)return null;let z=0;for(let i=0;i<sig.length;i++)z|=sig.charCodeAt(i)^h.charCodeAt(i);if(z)return null;const age=Date.now()/1000-Number(p.get("auth_date")||0);if(age< -60||age>3600)return null;try{const u=JSON.parse(p.get("user")||"null");return u&&u.id?u:null}catch{return null}}
+async function dashAuth(env, raw) {
+  if (!raw || raw.length > 4096) return null;
+  const p = new URLSearchParams(raw);
+  const hash = p.get("hash");
+  if (!hash || !/^[0-9a-f]{64}$/i.test(hash)) return null;
+  p.delete("hash");
+  const entries = [...p.entries()];
+  const seen = new Set();
+  for (const [key] of entries) {
+    if (seen.has(key)) return null;
+    seen.add(key);
+  }
+  const authDate = Number(p.get("auth_date"));
+  if (!Number.isSafeInteger(authDate)) return null;
+  const data = entries.sort((a, b) => a[0].localeCompare(b[0]))
+    .map(x => x[0] + "=" + x[1]).join("\n");
+  const key = await dashSign(new TextEncoder().encode("WebAppData"), String(env.TELEGRAM_TOKEN || ""));
+  const signature = dashHex(await dashSign(key, data));
+  if (!constantTimeEqual(signature, hash.toLowerCase())) return null;
+  const age = Date.now() / 1000 - authDate;
+  if (age < -60 || age > 3600) return null;
+  try {
+    const user = JSON.parse(p.get("user") || "null");
+    const id = Number(user?.id);
+    return user && Number.isSafeInteger(id) && id > 0 ? user : null;
+  } catch { return null; }
+}
 function dashboardPage() {
   const nonce = toB64(crypto.getRandomValues(new Uint8Array(16)));
   const html = `<!doctype html>
@@ -2159,7 +2277,7 @@ async function runDueAutomations(env,scheduledTime) {
   }
 }
 
-async function dashboardApi(req,env,url){try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await req.text()}catch{return dashJSON({error:"بدنه نامعتبر"},400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
+async function dashboardApi(req,env,url){const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await req.text()}catch{return dashJSON({error:"بدنه نامعتبر"},400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
 if(m==="GET"&&p==="state"){
 const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));
 const rows=await env.DB.prepare("SELECT provider,secret_enc,enabled FROM model_settings").all().catch(()=>({results:[]}));
