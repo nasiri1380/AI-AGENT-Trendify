@@ -1,4 +1,4 @@
-name: Worker security checks
+name: Worker security checks # v2: rerun after VM harness fix
 
 on:
   push:
