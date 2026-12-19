@@ -1,0 +1,30 @@
+name: Worker security checks
+
+on:
+  push:
+    branches: [main, "hardening/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  worker-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check Worker syntax
+        run: |
+          node --check ai.js
+          node --check AIUPDATE.js
+          node --check "ai (7).js"
+      - name: Ensure Worker mirrors are identical
+        run: |
+          cmp -s ai.js AIUPDATE.js
+          cmp -s ai.js "ai (7).js"
+      - name: Run webhook security tests
+        run: node --test tests/worker-security.test.mjs
