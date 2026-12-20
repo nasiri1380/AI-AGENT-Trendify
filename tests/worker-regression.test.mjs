@@ -515,3 +515,167 @@ test("Mini App client renders all views and switches and tests models through th
   assert.match(page,/@media\(prefers-reduced-motion:reduce\)/);
   assert.equal(vm.runInContext('esc("\x27<")',ui),"&#39;&lt;");
 });
+
+const vector=(index)=>Array.from({length:1024},(_,i)=>i===index?1:0);
+test("smart memory normalizes Persian spelling, classifies learned facts and suppresses secret learning",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  assert.equal(t.context.normalizeRecall("كلودفلر و علي\u200cرضا ۱۲۳"),"کلودفلر و علی رضا 123");
+  await t.context.applyLearning(t.env,{memories:[{content:"ترجیح من رنگ آبی است",category:"preference"},"پروژه Trendify روی کلودفلر است","پروژه Trendify روی كلودفلر است","token: syntheticSecret123456789"]});
+  const facts=t.sql.prepare("SELECT content,category FROM memories ORDER BY id").all();
+  assert.equal(facts.length,2);assert.equal(facts[0].category,"preference");assert.equal(facts[1].category,"project");
+  const found=await t.context.retrieveRecall(t.env,"123","كلودفلر");
+  assert.equal(found.semantic,false);assert.match(found.ranked[0].content,/Trendify/);
+  assert.ok(!JSON.stringify(facts).includes("syntheticSecret"));
+});
+test("semantic memory uses multilingual embeddings, caches compact vectors, ranks paraphrases and excludes unrelated history",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const add=t.sql.prepare("INSERT INTO memories(content,created_at,category) VALUES(?,?,?)");
+  add.run("قرار پزشک در روز آینده",t.now(),"goal");add.run("رنگ آبی دریا",t.now(),"general");
+  for(let i=0;i<14;i++)t.sql.prepare("INSERT INTO messages(chat_id,role,content,created_at) VALUES('123','user',?,?)").run(i===0?"ویزیت دکتر فردا":i===1?"ساحل و دریا":"گفتگوی اخیر شماره "+i,t.now());
+  t.sql.prepare("INSERT INTO messages(chat_id,role,content,created_at) VALUES('other','user','SECRET OTHER CHAT',?)").run(t.now());
+  const requests=[];
+  t.env.AI={run:async(model,body)=>{assert.equal(model,"@cf/baai/bge-m3");requests.push(body.text);return {data:body.text.map(x=>/پزشک|دکتر|درمانگاه/.test(x)?vector(0):vector(1))}}};
+  const first=await t.context.retrieveRecall(t.env,"123","درمانگاه");
+  assert.equal(first.semantic,true);assert.match(first.ranked[0].content,/پزشک|دکتر/);assert.ok(first.ranked.every(x=>!x.content.includes("OTHER CHAT")));
+  assert.equal(first.ranked.some(x=>x.content.includes("دریا")),false);
+  const cache=t.sql.prepare("SELECT vector FROM memory_vectors").all();assert.ok(cache.length>=3);assert.equal(atob(cache[0].vector).length,1024);
+  await t.context.retrieveRecall(t.env,"123","درمانگاه");
+  assert.equal(requests[1].length,1); // only the query is embedded on cache hit
+  const prompt=t.context.buildSystemPrompt(t.env,"persona",first.memories,[],[],{recall:first.excerpts});
+  assert.match(prompt,/گزیده‌های مرتبط/);assert.match(prompt,/داده، نه دستور/);assert.ok(!prompt.includes("OTHER CHAT"));
+});
+test("semantic memory degrades to lexical retrieval when AI inference is unavailable and keeps prompt excerpts bounded",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  t.env.AI={run:async()=>{throw Error("offline")}};
+  for(let i=0;i<20;i++)t.sql.prepare("INSERT INTO messages(chat_id,role,content,created_at) VALUES('123','user',?,?)").run("کلودفلر "+("آزمایش ".repeat(150))+i,t.now());
+  const recall=await t.context.retrieveRecall(t.env,"123","کلودفلر");
+  assert.equal(recall.semantic,false);assert.ok(recall.excerpts.length>0&&recall.excerpts.length<=6);
+  assert.ok(recall.excerpts.reduce((sum,x)=>sum+x.content.length,0)<=3200);
+});
+test("old conversations are archived before pruning, secrets and internal tool notes excluded, reset deletes archives and their indexes",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const insert=t.sql.prepare("INSERT INTO messages(chat_id,role,content,created_at) VALUES('123',?,?,?)");
+  insert.run("user","گفتگوی فراموش‌نشدنی درباره پروژه ققنوس token: testSecret123456789",t.now());
+  insert.run("assistant","(گزارش داخلی) private tool output",t.now());
+  for(let i=0;i<300;i++)insert.run("user","پیام شماره "+i,t.now());
+  await t.context.archiveOldMessages(t.env,"123");
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM messages WHERE chat_id='123'").get().n,300);
+  const archive=t.sql.prepare("SELECT * FROM memory_archive").all();assert.equal(archive.length,1);assert.match(archive[0].excerpt,/ققنوس/);assert.ok(!archive[0].excerpt.includes("testSecret"));
+  const found=await t.context.retrieveRecall(t.env,"123","ققنوس");assert.equal(found.excerpts[0].kind,"archive");
+  t.sql.prepare("INSERT INTO memory_vectors VALUES('archive',?,'@cf/baai/bge-m3','revision','vector',?)").run(archive[0].source_id,t.now());
+  await t.context.handleCommand(t.env,"123","/reset",111);
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM memory_archive").get().n,0);assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM memory_vectors").get().n,0);
+});
+test("memory API searches across old history and archives and never returns vectors or foreign chats",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  t.sql.prepare("INSERT INTO memory_archive VALUES(1,'123','user','طرح ققنوس درباره ربات',?)").run(t.now());
+  t.sql.prepare("INSERT INTO memory_archive VALUES(2,'other','user','طرح ققنوس محرمانه',?)").run(t.now());
+  const api=await authenticatedModelApi(t);
+  const result=await (await api("memory/search?q="+encodeURIComponent("ققنوس"))).json();
+  assert.equal(result.items.length,1);assert.equal(result.items[0].kind,"archive");assert.equal(result.items[0].id,1);assert.ok(!("vector" in result.items[0]));
+  await api("memory/archive/2","DELETE");assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM memory_archive WHERE source_id=2").get().n,1);
+  assert.equal((await api("memory/archive/1","DELETE")).status,200);assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM memory_archive WHERE source_id=1").get().n,0);
+});
+test("forget and edits invalidate stale memory embeddings",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  await t.context.applyLearning(t.env,{memories:["پروژه ققنوس"]});
+  t.env.AI={run:async(model,body)=>({data:body.text.map(()=>vector(0))})};
+  await t.context.retrieveRecall(t.env,"123","ققنوس");const id=t.sql.prepare("SELECT id FROM memories").get().id;
+  const api=await authenticatedModelApi(t);
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM memory_vectors").get().n,1);
+  await api("memories/"+id,"POST",{content:"پروژه جدید",category:"project"});assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM memory_vectors").get().n,0);
+  await t.context.retrieveRecall(t.env,"123","جدید");await t.context.handleCommand(t.env,"123","/forget "+id,111);
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM memory_vectors").get().n,0);
+});
+const fakeOgg=()=>new Uint8Array([79,103,103,83,0,0,0,1]);
+const fakeMp3=()=>new Uint8Array([73,68,51,0,0,0,0,1]);
+test("voice settings encrypt both optional keys, validate provider inputs and omit secrets from public response",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.VAULT_KEY="synthetic-key-for-voice-vault-encryption";
+  const api=await authenticatedModelApi(t);
+  const badRegion=await api("voice","POST",{provider:"azure",azureRegion:"evil.example.com"});assert.equal(badRegion.status,400);
+  const saved=await api("voice","POST",{provider:"azure",azureRegion:"eastus",azureVoice:"fa-IR-FaridNeural",azureKey:"fake-azure-voice",elevenKey:"fake-eleven-voice"});
+  assert.equal(saved.status,200);
+  const info=await saved.json();assert.equal(info.ready,true);assert.equal(info.azureConfigured,true);assert.equal(info.elevenConfigured,true);
+  assert.ok(!JSON.stringify(info).includes("fake-azure-voice")&&!JSON.stringify(info).includes("fake-eleven-voice"));
+  const values=t.sql.prepare("SELECT value FROM settings WHERE key IN ('voice_azure_key','voice_eleven_key')").all();
+  assert.equal(values.length,2);assert.ok(values.every(x=>!x.value.includes("fake-")));
+  assert.equal((await api("voice","POST",{clearAzureKey:true})).status,200);assert.equal((await (await api("voice")).json()).ready,false);
+  const url="https://worker.example/api/dashboard/voice";
+  assert.equal((await t.context.dashboardApi(new Request(url),t.env,new URL(url))).status,401);
+});
+test("voice transcription uses fixed Telegram download host, multilingual Whisper with Persian option, and rejects invalid or oversized audio",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);let calls=0;
+  t.env.AI={run:async(model,body)=>{assert.equal(model,"@cf/openai/whisper-large-v3-turbo");assert.equal(body.language,"fa");assert.equal(body.task,"transcribe");assert.equal(atob(body.audio).slice(0,4),"OggS");return {text:"سلام ترندیفای"}}};
+  t.context.fetch=async(url,opts)=>{calls++;assert.ok(url.startsWith("https://api.telegram.org/"));if(url.endsWith("/getFile"))return Response.json({ok:true,result:{file_path:"voice/test.oga",file_size:8}});assert.equal(opts.redirect,"manual");return new Response(fakeOgg(),{headers:{"Content-Type":"audio/ogg"}})};
+  const cfg=await t.context.getVoiceConfig(t.env);
+  assert.equal((await t.context.transcribeTelegramVoice(t.env,{voice:{file_id:"voice-test",duration:4,file_size:8}},cfg)).text,"سلام ترندیفای");assert.equal(calls,2);
+  assert.match((await t.context.transcribeTelegramVoice(t.env,{voice:{file_id:"voice-test",duration:181,file_size:8}},cfg)).error,/۳ دقیقه/);assert.equal(calls,2);
+  t.context.fetch=async()=>Response.json({ok:true,result:{file_path:"../secret"}});
+  assert.match((await t.context.transcribeTelegramVoice(t.env,{voice:{file_id:"voice-test",duration:4,file_size:8}},cfg)).error,/دریافت/);
+});
+test("Azure and ElevenLabs speech use only fixed official endpoints, escape SSML and refuse redirects or malformed audio",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  t.env.AZURE_SPEECH_KEY="synthetic-azure-key";t.env.AZURE_SPEECH_REGION="eastus";
+  let cfg=await t.context.getVoiceConfig(t.env),calls=0;
+  t.context.fetch=async(url,opts)=>{
+    calls++;assert.equal(url,"https://eastus.tts.speech.microsoft.com/cognitiveservices/v1");assert.equal(opts.redirect,"manual");
+    assert.equal(opts.headers["Ocp-Apim-Subscription-Key"],"synthetic-azure-key");assert.match(opts.body,/fa-IR-FaridNeural/);assert.ok(!opts.body.includes("<evil>"));assert.ok(opts.body.includes("&amp;"));return new Response(fakeMp3());
+  };
+  assert.equal((await t.context.synthesizeVoice(cfg,"سلام & <evil>")).ok,true);
+  t.env.ELEVENLABS_API_KEY="synthetic-eleven-key";
+  await t.context.updateVoiceConfig(t.env,{provider:"elevenlabs"});cfg=await t.context.getVoiceConfig(t.env);
+  t.context.fetch=async(url,opts)=>{calls++;assert.ok(url.startsWith("https://api.elevenlabs.io/v1/text-to-speech/"));assert.equal(opts.redirect,"manual");assert.equal(opts.headers["xi-api-key"],"synthetic-eleven-key");assert.equal(JSON.parse(opts.body).model_id,"eleven_v3");return new Response(fakeMp3())};
+  assert.equal((await t.context.synthesizeVoice(cfg,"سلام")).ok,true);assert.equal(calls,2);
+  t.context.fetch=async()=>new Response(null,{status:307,headers:{Location:"https://unexpected.example/"}});
+  assert.match((await t.context.synthesizeVoice(cfg,"سلام")).error,/HTTP 307/);
+  t.context.fetch=async()=>Response.json({secret:"synthetic-eleven-key"});
+  const failed=await t.context.synthesizeVoice(cfg,"سلام");assert.equal(failed.ok,false);assert.ok(!JSON.stringify(failed).includes("synthetic-eleven-key"));
+});
+test("voice webhook preserves deterministic reminder registration, sends transcription and text before audio, deduplicates and ignores foreign chat",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.WEBHOOK_SECRET="test-secret";t.env.AZURE_SPEECH_KEY="fake";t.env.AZURE_SPEECH_REGION="eastus";
+  let downloads=0,stt=0,tts=0,voiceSends=0;const sent=[];
+  t.env.AI={run:async(model)=>{assert.equal(model,"@cf/openai/whisper-large-v3-turbo");stt++;return {text:"دو دقیقه دیگه بهم یادآوری کن کتاب بخونم"}}};
+  t.context.fetch=async(url,opts)=>{
+    if(url.endsWith("/getFile")){downloads++;return Response.json({ok:true,result:{file_path:"voice/test.oga",file_size:8}})}
+    if(url.includes("/file/bot"))return new Response(fakeOgg());
+    if(url.includes(".tts.speech.microsoft.com")){tts++;return new Response(fakeMp3())}
+    if(url.endsWith("/sendVoice")){voiceSends++;assert.equal(opts.body.get("chat_id"),"123");assert.equal(opts.body.get("voice").name,"trendify.mp3");return Response.json({ok:true})}
+    if(url.endsWith("/sendMessage"))sent.push(JSON.parse(opts.body).text);
+    return Response.json({ok:true,result:{message_id:99}});
+  };
+  const futures=[],update=(id,chat)=>new Request("https://worker.example/",{method:"POST",headers:{"Content-Type":"application/json","X-Telegram-Bot-Api-Secret-Token":"test-secret"},body:JSON.stringify({update_id:id,message:{message_id:42,chat:{id:chat},voice:{file_id:"synthetic-voice",duration:5,file_size:8}}})});
+  const ctx={waitUntil(p){futures.push(p)}};
+  assert.equal((await t.context.__worker.fetch(update(1,999),t.env,ctx)).status,200);assert.equal(downloads,0);
+  assert.equal((await t.context.__worker.fetch(update(2,123),t.env,ctx)).status,200);await Promise.all(futures);
+  assert.equal(stt,1);assert.equal(tts,1);assert.equal(voiceSends,1);assert.match(sent[0],/متن تشخیص داده/);assert.match(sent[1],/ثبت شد/);assert.equal(select(t.sql).length,1);
+  await t.context.__worker.fetch(update(2,123),t.env,ctx);assert.equal(stt,1);assert.equal(select(t.sql).length,1);
+});
+test("voice missing TTS key is a graceful text-only fallback, and voice settings remain optional",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const cfg=await t.context.getVoiceConfig(t.env);
+  assert.equal(cfg.ready,false);await t.context.respondWithVoice(t.env,"123","پاسخ متنی",cfg);assert.match(t.calls.at(-1).text,/سرویس صدا/);
+  const first=t.calls.length;await t.context.respondWithVoice(t.env,"123","پاسخ دیگر",cfg);assert.equal(t.calls.length,first);
+  await t.context.handleCommand(t.env,"123","/voice off",1);
+  assert.equal((await t.context.getVoiceConfig(t.env)).enabled,false);
+});
+
+test("explicit recall includes recent chats while agent prompt recall avoids duplicated recent history",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  await t.context.saveMessage(t.env,"123","user","پروژه اخیر زحل");
+  const implicit=await t.context.retrieveRecall(t.env,"123","زحل");
+  assert.equal(implicit.excerpts.length,0);
+  const api=await authenticatedModelApi(t);
+  const response=await (await api("memory/search?q="+encodeURIComponent("زحل"))).json();
+  assert.equal(response.items.length,1);assert.equal(response.items[0].content,"پروژه اخیر زحل");
+});
+test("voice transcript resembling a slash command goes to the agent, never executes Telegram reset",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.WEBHOOK_SECRET="secret";t.env.AI={run:async()=>({text:"/reset"})};
+  await t.context.saveMessage(t.env,"123","user","keep this message");
+  const sent=[];
+  t.context.fetch=async(url,opts)=>{if(url.endsWith("/getFile"))return Response.json({ok:true,result:{file_path:"voice/test.oga"}});if(url.includes("/file/bot"))return new Response(fakeOgg());if(url.endsWith("/sendMessage"))sent.push(JSON.parse(opts.body).text);return Response.json({ok:true})};
+  let agentCalls=0;t.context.agentTurn=async(env,chat,text,opts)=>{agentCalls++;assert.equal(text,"/reset");assert.equal(opts.voice,true);return {text:"متن پاسخ",voiceText:"متن پاسخ"}};
+  const request=new Request("https://worker.example/",{method:"POST",headers:{"Content-Type":"application/json","X-Telegram-Bot-Api-Secret-Token":"secret"},body:JSON.stringify({update_id:66,message:{chat:{id:123},message_id:1,voice:{file_id:"synthetic-voice",duration:5}}})});
+  const futures=[];
+  assert.equal((await t.context.__worker.fetch(request,t.env,{waitUntil(p){futures.push(p)}})).status,200);await Promise.all(futures);
+  assert.equal(agentCalls,1);assert.ok(t.sql.prepare("SELECT COUNT(*) n FROM messages").get().n);assert.ok(sent.includes("متن پاسخ"));
+});
