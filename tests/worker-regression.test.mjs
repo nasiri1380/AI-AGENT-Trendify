@@ -273,7 +273,7 @@ test("model test independently probes all four routes with enough completion tok
     const body=JSON.parse(opts.body);
     if(String(url).includes("api.telegram.org")){output=body.text;return Response.json({ok:true,result:{message_id:42}})}
     if(url===groqEndpoint){probes.push("groq");assert.equal(opts.redirect,"manual");assert.equal(body.max_completion_tokens,128);assert.equal(body.reasoning_effort,"none");}
-    else if(url===sambaEndpoint){probes.push("sambanova");assert.equal(body.max_tokens,512);assert.equal(body.model,"gpt-oss-120b");assert.equal(opts.redirect,"manual");}
+    else if(url===sambaEndpoint){probes.push("sambanova");assert.equal(body.max_tokens,1024);assert.equal(body.model,"GLM-5.3");assert.equal(opts.redirect,"manual");}
     else{probes.push("deepseek");assert.equal(body.max_tokens,1024);}
     assert.equal(body.messages[0].content,"Reply with exactly OK.");return answer();
   };
@@ -292,7 +292,7 @@ test("SambaNova is last after all three existing providers fail",async()=>{
     if(url===sambaEndpoint){
       calls.push("sambanova");assert.equal(opts.headers.Authorization,"Bearer synthetic-samba");
       assert.equal(opts.redirect,"manual");const body=JSON.parse(opts.body);
-      assert.equal(body.model,"gpt-oss-120b");assert.equal(body.reasoning_effort,"low");assert.equal(body.stream,false);assert.equal(body.max_tokens,1500);
+      assert.equal(body.model,"GLM-5.3");assert.equal(body.reasoning_effort,"low");assert.equal(body.stream,false);assert.equal(body.max_tokens,1500);
       return answer("samba response");
     }
     if(url===groqEndpoint){calls.push("groq");assert.equal(opts.headers.Authorization,"Bearer synthetic-groq")}
@@ -300,7 +300,7 @@ test("SambaNova is last after all three existing providers fail",async()=>{
     return Response.json({error:"synthetic outage"},{status:503});
   };
   const trace={};assert.equal(await t.context.callAI(t.env,[{role:"user",content:"سلام"}],{trace}),"samba response");
-  assert.deepEqual(calls,["deepseek","workers","groq","sambanova"]);assert.equal(trace.provider,"SambaNova");assert.equal(trace.primary,"gpt-oss-120b");
+  assert.deepEqual(calls,["deepseek","workers","groq","sambanova"]);assert.equal(trace.provider,"SambaNova");assert.equal(trace.primary,"GLM-5.3");
   assert.equal(t.sql.prepare("SELECT provider FROM provider_events WHERE ok=1").get().provider,"SambaNova");
 });
 test("SambaNova is not invoked for images, disabled settings, or healthy earlier route",async()=>{
@@ -366,6 +366,17 @@ test("queued live diagnostics are atomically claimed, never repeated, and expire
   await t.context.setSetting(t.env,key,JSON.stringify({id:"probe-ok",expires_at:t.now()+60000}));
   await Promise.all([t.context.runPendingSambaNovaProbe(t.env),t.context.runPendingSambaNovaProbe(t.env)]);
   assert.equal(n,1);assert.equal(await t.context.getSetting(t.env,key),null);
-  const d=JSON.parse(await t.context.getSetting(t.env,"ops_sambanova_probe_result"));assert.equal(d.id,"probe-ok");assert.equal(d.ok,true);assert.equal(d.state,"finished");assert.ok(!JSON.stringify(d).includes("synthetic"));
+  const d=JSON.parse(await t.context.getSetting(t.env,"ops_sambanova_probe_result"));assert.equal(d.id,"probe-ok");assert.equal(d.model,"GLM-5.3");assert.equal(d.ok,true);assert.equal(d.state,"finished");assert.ok(!JSON.stringify(d).includes("synthetic"));
   await t.context.setSetting(t.env,key,JSON.stringify({id:"probe-expired",expires_at:t.now()-1}));await t.context.runPendingSambaNovaProbe(t.env);assert.equal(n,1);
+});
+
+test("GLM-5.3 billing rejection is clearly reported without exposing upstream data",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.SAMBANOVA_API_KEY="synthetic";
+  t.context.fetch=async(url,opts)=>{
+    assert.equal(url,sambaEndpoint);assert.equal(JSON.parse(opts.body).model,"GLM-5.3");
+    return Response.json({error:{message:"private billing data"}},{status:402});
+  };
+  const result=await t.context.callAI(t.env,[{role:"user",content:"test"}]);
+  assert.match(result,/HTTP 402: payment required or insufficient credits/);assert.ok(!result.includes("private billing data"));
+  assert.equal(t.sql.prepare("SELECT error_code FROM provider_events WHERE provider='SambaNova'").get().error_code,"HTTP 402");
 });
