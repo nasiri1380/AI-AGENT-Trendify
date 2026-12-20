@@ -2350,7 +2350,7 @@ nav{display:flex;flex-wrap:wrap;gap:4px}#msg{color:#fbbf24;min-height:20px}
 <button data-view="home">نمای کلی</button><button data-view="models">مدل‌ها</button><button data-view="memory">حافظه</button>
 <button data-view="skills">مهارت‌ها</button><button data-view="services">سرویس‌ها</button>
 <button data-view="settings">تنظیمات</button><button data-view="audit">گزارش</button>
-<button data-view="usage">عملکرد و خطا</button><button data-view="automations">اتوماسیون</button><button data-view="agents">تیم تخصصی</button><button data-view="improvements">بهبودها</button>
+<button data-view="usage">عملکرد و خطا</button>
 </nav><p id="msg"></p><main id="view"></main>
 <script nonce="${nonce}">
 "use strict";
@@ -2379,7 +2379,7 @@ async function go(view){
       r=await api("state");
       html="<section>پیام‌ها: "+r.messages+"<br>حافظه: "+r.memories+"<br>مهارت‌ها: "+r.skills+"<br>سرویس‌ها: "+r.services+
         "<hr>مدل اصلی: "+esc(r.model)+"<br>ارائه‌دهنده: "+esc(r.provider)+"<br>پشتیبان: "+esc(r.fallbacks)+
-        "<p><small>مسیر اصلی DeepSeek و پشتیبان‌های فعلی حفظ شده‌اند؛ تغییر مدل از این پنل انجام نمی‌شود.</small></p><hr><b>وضعیت قابلیت‌ها</b><p>"+Object.entries(r.features||{}).map(([k,v])=>esc(k)+": "+(v?"فعال":"تنظیم نشده")).join("<br>")+"</p>"+
+        "<p><small>مسیر اصلی DeepSeek و پشتیبان‌های فعلی حفظ شده‌اند؛ تغییر مدل از این پنل انجام نمی‌شود.</small></p><hr><b>وضعیت قابلیت‌ها</b><p>"+Object.entries(r.features||{}).filter(([k])=>!["نقش‌های کمکی DeepSeek","حافظه مستقل تیم تخصصی","پیشنهاد تغییر کد با تأیید PR","اتوماسیون زمان‌بندی‌شده"].includes(k)).map(([k,v])=>esc(k)+": "+(v?"فعال":"تنظیم نشده")).join("<br>")+"</p>"+
         "<button data-action='backup'>بکاپ فوری</button><button data-action='test'>تست مدل</button></section>";
     }else if(view==="memory"){
       r=await api("memories?q="+encodeURIComponent($("memory-search")?.value||""));
@@ -2405,19 +2405,10 @@ async function go(view){
     }else if(view==="audit"){
       r=await api("audit");
       html="<section>"+r.items.map(x=>"<div class='item'>"+esc(x.service)+" · "+esc(x.method)+" · HTTP "+esc(x.status)+"<br><small>"+esc(x.url)+"</small></div>").join("")+"</section>";
-    }else if(view==="automations"){
-      r=await api("automations");
-      html="<section><input id='automation-name' placeholder='نام اتوماسیون'><textarea id='automation-prompt' placeholder='کاری که ایجنت باید انجام دهد'></textarea><input id='automation-schedule' placeholder='daily 09:30 | weekly 1 09:30 | hourly | every_15m'><small>ساعت روزانه/هفتگی بر اساس منطقه زمانی ربات است؛ بررسی هر ۵ دقیقه انجام می‌شود. هر اجرا از سهمیه/اعتبار مدل مصرف می‌کند.</small><button data-action='add-automation'>ساخت اتوماسیون</button></section><section>"+
-        r.items.map(x=>"<div class='item' data-max-retries='"+x.max_retries+"'><b class='auto-name'>"+esc(x.name)+"</b> · <span class='auto-schedule'>"+esc(x.schedule)+"</span> · "+(x.enabled?"فعال":"متوقف")+"<br><small>اجرای بعدی: "+new Date(x.next_run).toLocaleString()+" · تلاش مجدد: "+x.retries+"/"+x.max_retries+"</small><p class='auto-prompt'>"+esc(x.prompt)+"</p><button data-action='edit-automation' data-id='"+x.id+"'>ویرایش</button><button data-action='run-automation' data-id='"+x.id+"' "+(!x.enabled?"disabled":"")+">اجرای اکنون</button><button data-action='toggle-automation' data-id='"+x.id+"'>"+(x.enabled?"توقف":"فعال‌سازی")+"</button><button data-action='delete-automation' data-id='"+x.id+"'>حذف</button></div>").join("")+"</section>";
     }else if(view==="usage"){
       r=await api("usage");
       html="<section><b>۱۴ روز اخیر</b><p>درخواست‌ها: "+r.totals.requests+" · موفق: "+r.totals.ok+" · ناموفق: "+r.totals.fail+"</p><p>میانگین زمان: "+(r.totals.requests?Math.round(r.totals.ms_total/r.totals.requests):0)+"ms</p></section><section><b>عملکرد هر ارائه‌دهنده</b>"+r.providers.map(p=>"<div class='item'><b>"+esc(p.provider)+"</b><br>تلاش: "+p.requests+" · موفق: "+p.ok+" · ناموفق: "+p.fail+"<br><small>میانگین: "+(p.requests?Math.round(p.ms_total/p.requests):0)+"ms · بیشینه: "+p.ms_max+"ms</small></div>").join("")+"</section><section><b>دسته‌بندی خطاهای ارائه‌دهندگان</b>"+r.providerErrors.map(e=>"<div class='item'>"+esc(e.provider)+" · "+esc(e.error_code||"unknown")+" · "+e.count+"</div>").join("")+"</section><section>"+
-        r.items.map(x=>"<div class='item'><b>"+esc(x.day)+" · "+esc(x.model)+"</b><br>درخواست: "+x.requests+" · موفق: "+x.ok+" · ناموفق: "+x.fail+"<br><small>میانگین: "+(x.requests?Math.round(x.ms_total/x.requests):0)+"ms · بیشینه: "+x.ms_max+"ms</small></div>").join("")+"</section>";    }else if(view==="agents"){
-      r=await api("agents");
-      html="<section><b>آخرین وظایف تخصصی</b>"+r.tasks.map(x=>"<div class='item'><b>"+esc(x.role)+" · "+esc(x.status)+"</b><br><small>"+new Date(x.created_at).toLocaleString()+" · "+esc(x.model||"")+"</small><p>"+esc(x.task)+"</p><details><summary>نتیجه</summary><p>"+esc(x.result||"")+"</p></details></div>").join("")+"</section><section><b>حافظه مستقل نقش‌ها</b>"+r.memories.map(x=>"<div class='item'><b>"+esc(x.role)+"</b><p>"+esc(x.content.slice(-1200))+"</p></div>").join("")+"</section>";
-    }else if(view==="improvements"){
-      r=await api("improvements");
-      html="<section><b>پیشنهادهای بهبود و Pull Requestها</b>"+r.items.map(x=>"<div class='item'><b>"+esc(x.title)+" · "+esc(x.status)+"</b><p>"+esc(x.summary)+"</p><small>"+new Date(x.created_at).toLocaleString()+"</small>"+(x.pr_url?"<p><a href='"+esc(x.pr_url)+"' target='_blank' rel='noopener'>باز کردن Pull Request</a></p>":"")+"<p><small>ریسک: "+esc(x.risk)+"</small></p><p><small>آزمون: "+esc(x.test_plan)+"</small></p></div>").join("")+"</section>";
+        r.items.map(x=>"<div class='item'><b>"+esc(x.day)+" · "+esc(x.model)+"</b><br>درخواست: "+x.requests+" · موفق: "+x.ok+" · ناموفق: "+x.fail+"<br><small>میانگین: "+(x.requests?Math.round(x.ms_total/x.requests):0)+"ms · بیشینه: "+x.ms_max+"ms</small></div>").join("")+"</section>";
     }
     $("view").innerHTML=html||"<section>داده‌ای برای نمایش نیست.</section>";
   }catch(error){note(error.message)}
@@ -2442,11 +2433,6 @@ async function act(action,button){
     else if(action==="save-flags"){await api("settings","POST",{showModel:$("show-model").checked,showLearning:$("show-learning").checked});note("تنظیمات ذخیره شد ✓")}
     else if(action==="backup"){await api("backup","POST",{});note("بکاپ انجام شد ✓")}
     else if(action==="restore"){if(!confirm("بازیابی ممکن است حافظه و مهارت‌های فعلی را جایگزین کند. ادامه می‌دهی؟"))return;const result=await api("restore","POST",{});note("بازیابی انجام شد: "+(result.result?.memories||0)+" حافظه و "+(result.result?.skills||0)+" مهارت");await go("home")}
-    else if(action==="add-automation"){await api("automations","POST",{name:$("automation-name").value,prompt:$("automation-prompt").value,schedule:$("automation-schedule").value});await go("automations");note("اتوماسیون ساخته شد")}
-    else if(action==="edit-automation"){const item=button.parentElement;const name=prompt("نام اتوماسیون",item.querySelector(".auto-name").textContent);if(name===null)return;const promptText=prompt("دستور اتوماسیون",item.querySelector(".auto-prompt").textContent);if(promptText===null)return;const schedule=prompt("زمان‌بندی (daily 09:30 / weekly 1 09:30 / hourly / every_15m)",item.querySelector(".auto-schedule").textContent);if(schedule===null)return;const retries=prompt("حداکثر تلاش مجدد (۱ تا ۱۰)",item.dataset.maxRetries||"3");if(retries===null)return;await api("automations/"+button.dataset.id,"POST",{name,prompt:promptText,schedule,max_retries:retries});await go("automations");note("اتوماسیون ویرایش شد")}
-    else if(action==="run-automation"){await api("automations/"+button.dataset.id+"/run","POST",{});note("اجرای اتوماسیون در صف قرار گرفت؛ حداکثر تا ۵ دقیقه دیگر شروع می‌شود")}
-    else if(action==="toggle-automation"){await api("automations/"+button.dataset.id+"/toggle","POST",{});await go("automations")}
-    else if(action==="delete-automation"){if(!confirm("این اتوماسیون حذف شود؟"))return;await api("automations/"+button.dataset.id,"DELETE");await go("automations")}
     else if(action==="save-model"){const id=button.dataset.id;const keyInput=$("model-key-"+id);await api("models/"+id,"POST",{enabled:$("model-enabled-"+id).checked,...(keyInput&&keyInput.value?{key:keyInput.value}:{})});await go("models");note("تنظیمات مدل ذخیره شد")}
     else if(action==="clear-model-key"){const id=button.dataset.id;if(!confirm("کلید رمزنگاری‌شده حذف شود؟ اگر کلید محیطی وجود داشته باشد همچنان استفاده می‌شود."))return;await api("models/"+id,"POST",{clear_key:true,enabled:$("model-enabled-"+id).checked});await go("models");note("کلید رمزنگاری‌شده حذف شد")}
     else if(action==="test"){const result=await api("test","POST",{});note(result.text+" · "+result.ms+"ms")}

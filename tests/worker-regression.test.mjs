@@ -301,3 +301,30 @@ test("a removed SambaNova integration cannot be called even if old vault or envi
   assert.equal(calls,1);assert.ok(t.sql.prepare("SELECT value FROM settings WHERE key='planner_reminder_tick'").get());
   assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM provider_events WHERE provider='SambaNova'").get().n,0);
 });
+
+test("Mini App exposes only the eight useful views and contains no removed view/actions",async()=>{
+  const t=makeEnv();const page=await t.context.dashboardPage().text();
+  const views=[...page.matchAll(/<button data-view="([^"]+)"/g)].map(x=>x[1]);
+  assert.deepEqual(views,["home","models","memory","skills","services","settings","audit","usage"]);
+  for(const removed of ["automations","agents","improvements"]){
+    assert.ok(!page.includes('data-view="'+removed+'"'));
+    assert.ok(!page.includes('view==="'+removed+'"'));
+    assert.ok(!page.includes('api("'+removed+'")'));
+  }
+  for(const action of ["add-automation","edit-automation","run-automation","toggle-automation","delete-automation"])assert.ok(!page.includes(action));
+  for(const view of views)assert.ok(page.includes('view==="'+view+'"'));
+  // The resulting generated page script should still parse, including the usage view.
+  const script=[...page.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m=>m[1]).find(x=>x.includes("async function go"));
+  assert.ok(script);assert.doesNotThrow(()=>new vm.Script(script));
+});
+test("hidden Mini App views retain authenticated backend data and reminder delivery",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const params=new URLSearchParams({auth_date:String(Math.floor(t.now()/1000)),user:JSON.stringify({id:123,first_name:"Test"})});
+  const data=[...params.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>k+"="+v).join("\n");
+  const hmacKey=await t.context.dashSign(new TextEncoder().encode("WebAppData"),t.env.TELEGRAM_TOKEN);
+  params.set("hash",Array.from(new Uint8Array(await t.context.dashSign(hmacKey,data)),x=>x.toString(16).padStart(2,"0")).join(""));
+  const api=async(path,method="GET",body)=>{const url="https://worker.example/api/dashboard/"+path;return t.context.dashboardApi(new Request(url,{method,headers:{"X-Tg-Init":params.toString(),"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),t.env,new URL(url))};
+  for(const path of ["automations","agents","improvements"]){assert.equal((await api(path)).status,200)}
+  await t.context.createPlannerReminder(t.env,{title:"reminder preserved",in_minutes:1},"123");
+  t.tick(60000);await t.context.runDuePlannerReminders(t.env,t.now());assert.ok(select(t.sql)[0].sent_at);
+});
