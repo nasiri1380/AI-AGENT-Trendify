@@ -273,7 +273,7 @@ test("model test independently probes all four routes with enough completion tok
     const body=JSON.parse(opts.body);
     if(String(url).includes("api.telegram.org")){output=body.text;return Response.json({ok:true,result:{message_id:42}})}
     if(url===groqEndpoint){probes.push("groq");assert.equal(opts.redirect,"manual");assert.equal(body.max_completion_tokens,128);assert.equal(body.reasoning_effort,"none");}
-    else if(url===sambaEndpoint){probes.push("sambanova");assert.equal(body.max_tokens,1024);assert.equal(body.model,"gpt-oss-120b");assert.equal(opts.redirect,"manual");}
+    else if(url===sambaEndpoint){probes.push("sambanova");assert.equal(body.max_tokens,512);assert.equal(body.model,"gpt-oss-120b");assert.equal(opts.redirect,"manual");}
     else{probes.push("deepseek");assert.equal(body.max_tokens,1024);}
     assert.equal(body.messages[0].content,"Reply with exactly OK.");return answer();
   };
@@ -336,4 +336,36 @@ test("SambaNova uses its encrypted vault credential and rejects redirects",async
   const info=await (await api("models")).json();assert.equal(info.items[3].keySource,"vault");assert.ok(!JSON.stringify(info).includes("synthetic-samba-vault"));
   let requests=0;t.context.fetch=async(url,opts)=>{requests++;assert.equal(url,sambaEndpoint);assert.equal(opts.headers.Authorization,"Bearer synthetic-samba-vault");assert.equal(opts.redirect,"manual");return new Response(null,{status:307,headers:{Location:"https://unexpected.example/"}})};
   const result=await t.context.callAI(t.env,[{role:"user",content:"test"}]);assert.match(result,/HTTP 307: SambaNova redirect refused/);assert.equal(requests,1);
+});
+
+test("SambaNova allows 45-second independent diagnostics, while other providers remain capped at 20 seconds",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const deadlines=[];t.context.setTimeout=(fn,ms)=>{deadlines.push(ms);return 1};t.context.clearTimeout=()=>{};
+  t.context.fetch=async()=>answer();
+  const messages=[{role:"user",content:"test"}];
+  assert.equal(await t.context.callSambaNova("fake",messages,{timeout_ms:45000}),"OK");
+  assert.equal(await t.context.callGroq("fake",messages,{timeout_ms:45000}),"OK");
+  assert.equal(await t.context.callSambaNova("fake",messages,{timeout_ms:45000,deadline_ms:t.now()+9000}),"OK");
+  assert.deepEqual(deadlines,[45000,20000,9000]);
+});
+test("the final SambaNova route can use the remaining total deadline",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.SAMBANOVA_API_KEY="synthetic";
+  const timers=[];t.context.setTimeout=(fn,ms)=>{timers.push(ms);return 1};t.context.clearTimeout=()=>{};
+  t.context.fetch=async(url)=>{assert.equal(url,sambaEndpoint);return answer()};
+  assert.equal(await t.context.callAI(t.env,[{role:"user",content:"test"}],{timeout_ms:12000,deadline_ms:t.now()+40000}),"OK");
+  assert.deepEqual(timers,[39500]);
+});
+test("queued live diagnostics are atomically claimed, never repeated, and expire",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.SAMBANOVA_API_KEY="synthetic";
+  let n=0;t.context.fetch=async(url,opts)=>{
+    n++;assert.equal(url,sambaEndpoint);assert.equal(JSON.parse(opts.body).messages[0].content,"Reply with exactly OK.");
+    return answer("OK");
+  };
+  await t.context.runPendingSambaNovaProbe(t.env);assert.equal(n,0);
+  const key="ops_sambanova_probe_pending";
+  await t.context.setSetting(t.env,key,JSON.stringify({id:"probe-ok",expires_at:t.now()+60000}));
+  await Promise.all([t.context.runPendingSambaNovaProbe(t.env),t.context.runPendingSambaNovaProbe(t.env)]);
+  assert.equal(n,1);assert.equal(await t.context.getSetting(t.env,key),null);
+  const d=JSON.parse(await t.context.getSetting(t.env,"ops_sambanova_probe_result"));assert.equal(d.id,"probe-ok");assert.equal(d.ok,true);assert.equal(d.state,"finished");assert.ok(!JSON.stringify(d).includes("synthetic"));
+  await t.context.setSetting(t.env,key,JSON.stringify({id:"probe-expired",expires_at:t.now()-1}));await t.context.runPendingSambaNovaProbe(t.env);assert.equal(n,1);
 });
