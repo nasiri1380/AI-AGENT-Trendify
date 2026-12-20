@@ -34,7 +34,7 @@
 ## نحوه‌ی کار
 
 ```
-تلگرام ──webhook──▶ Cloudflare Worker ──▶ KayaAI (DeepSeek V4 Flash) ──▶ Workers AI / Groq fallback
+تلگرام ──webhook──▶ Cloudflare Worker ──▶ KayaAI (DeepSeek V4 Flash) ──▶ Workers AI / Groq / SambaNova fallback
                          │
                          ├──▶ D1  (حافظه، اسکیل‌ها، تاریخچه، توکن‌های رمزنگاری‌شده، لاگ کارها)
                          ├──▶ ابزارها (جستجوی وب، خواندن صفحه، API سرویس‌ها، دیپلوی Worker)
@@ -184,6 +184,7 @@ head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40
 |---|---|---|---|
 | `TIMEZONE` | Text | مثلاً `Europe/Berlin` یا `Asia/Tehran` | تاریخ و ساعت درست (میلادی و شمسی) برای ربات. پیش‌فرض: UTC |
 | `GROQ_API_KEY` | Secret | کلید Groq Cloud | مسیر پشتیبان؛ اختیاری |
+| `SAMBANOVA_API_KEY` | Secret | کلید SambaCloud | پشتیبان سوم متن؛ اختیاری |
 | `TAVILY_API_KEY` | Secret | کلید Tavily | جستجوی وب با سهمیه‌ی بیشتر. بدون آن هم جستجو کار می‌کند ولی محدودتر |
 | `EXEC_URL` | Secret | آدرس سرویس Executor در Railway | اجرای کد در محیط جداگانه؛ تا وقتی تنظیم نشود ابزار اجرا غیرفعال است |
 | `EXEC_TOKEN` | Secret | توکن مشترک Executor | باید همان توکنی باشد که در سرویس Render تنظیم شده؛ هر اجرا قبل از اجرا تأیید می‌گیرد |
@@ -206,7 +207,7 @@ head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40
 | نقش | مقدار |
 |---|---|
 | مدل اصلی متن | KayaAI: `deepseek/deepseek-v4-flash` |
-| پشتیبان‌ها | Workers AI و Groq (در صورت تنظیم) |
+| پشتیبان‌ها | Workers AI، Groq و SambaNova (در صورت تنظیم) |
 
 DeepSeek مدل اصلی باقی می‌ماند؛ مسیرهای پشتیبان برای زمان خطا یا محدودیت سرویس حفظ شده‌اند. درخواست‌های تصویری از مسیر بینایی عبور می‌کنند.
 
@@ -242,6 +243,7 @@ crons = ["0 2 * * *"]
 ```bash
 npx wrangler secret put TELEGRAM_TOKEN
 npx wrangler secret put GROQ_API_KEY
+npx wrangler secret put SAMBANOVA_API_KEY
 npx wrangler secret put WEBHOOK_SECRET
 npx wrangler secret put VAULT_KEY
 npx wrangler secret put GITHUB_TOKEN      # اختیاری
@@ -495,3 +497,8 @@ npx wrangler secret put TAVILY_API_KEY    # اختیاری
 - ثبت sent_at فقط بعد از پاسخ موفق Telegram انجام می‌شود. خطا با backoff تلاش مجدد و claim دارای اعتبار موقت مدیریت می‌شود. ارسال و ثبت نتیجه در دو سامانه مستقل‌اند؛ در رخداد نادر قطع پردازش بعد از پذیرش Telegram و قبل از ثبت D1، احتمال اعلان تکراری باقی می‌ماند.
 - `/memoryreview` پیش‌نویس مرتب‌سازی حافظه را نشان می‌دهد؛ نگهداری شبانه دیگر دسته‌بندی یا اسکیل غیرفعال را حذف/بازفعال نمی‌کند. snapshot برنامه‌ریز در بکاپ خصوصی با Vault Key رمزنگاری می‌شود و خودکار restore نمی‌شود تا یادآوری گذشته به اشتباه ارسال نشود.
 - آزمون‌های رگرسیون: Node.js 24 و `node --test tests/worker-security.test.mjs tests/worker-regression.test.mjs`.
+
+### پشتیبان سوم: SambaNova
+- مسیر متن: DeepSeek ← Workers AI ← Groq ← SambaNova (`gpt-oss-120b`). این مدل متنی است و تصاویر به آن ارسال نمی‌شوند.
+- کلید SambaNova را در بخش مدل‌ها در داشبورد امن (`/dashboard`) یا Secret به نام `SAMBANOVA_API_KEY` ثبت کنید. endpoint ثابت `https://api.sambanova.ai/v1/chat/completions` است؛ کلید سرویس دیگر استفاده نمی‌شود.
+- `/model test` چهار مسیر را جداگانه می‌آزماید. در صورت فعال بودن SambaNova، برای مسیرهای بعدی سهمی از مهلت کل درخواست محفوظ می‌ماند. پلن و محدودیت‌ها را در مستندات SambaCloud بررسی کنید؛ مدل‌های Preview تضمین دسترس‌پذیری ندارند.
