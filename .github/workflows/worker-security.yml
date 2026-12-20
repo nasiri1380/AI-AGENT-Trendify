@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
       - name: Check Worker syntax
         run: |
           node --check ai.js
@@ -27,4 +27,4 @@ jobs:
           cmp -s ai.js AIUPDATE.js
           cmp -s ai.js "ai (7).js"
       - name: Run webhook security tests
-        run: node --test tests/worker-security.test.mjs
+        run: node --test tests/worker-security.test.mjs tests/worker-regression.test.mjs
