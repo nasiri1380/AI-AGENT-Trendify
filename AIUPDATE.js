@@ -288,11 +288,13 @@ export default {
           await (async()=>{await ensureReminderSchema(env);await runDuePlannerReminders(env,event.scheduledTime)})().catch(()=>console.error("planner reminder tick failed"));
           // Keep heavier jobs on their previous five-minute cadence, independently of delivery.
           const tick = Number(event.scheduledTime) || Date.now();
+          const providerProbe=runPendingSambaNovaProbe(env).catch(()=>console.error("queued provider diagnostic failed"));
           if (event.cron === "*/5 * * * *" || Math.floor(tick / 60000) % 5 === 0) {
             await ensureSchema(env);
             const jobs=await Promise.allSettled([runDueAutomations(env,tick),materializePlannerRoutines(env,tick)]);
             for(const job of jobs)if(job.status==="rejected")console.error("scheduled background job failed");
           }
+          await providerProbe;
         }
         if (!event.cron || event.cron === "0 2 * * *") {
           await ensureSchema(env);
@@ -1670,7 +1672,7 @@ async function handleCommand(env, chatId, text, msgId) {
           probe("DeepSeek",env.KAYA_MODEL||KAYA_MODEL_DEFAULT,trace=>deepseekReady?callProvider({url:env.KAYA_API_URL||KAYA_API_URL_DEFAULT,key:deepseekKey,model:env.KAYA_MODEL||KAYA_MODEL_DEFAULT},msgs,{max_tokens:1024,temperature:0,trace},1):`${AI_ERR} provider غیرفعال یا کلید تنظیم نشده`),
           probe("Workers AI / Qwen",env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,trace=>qwenReady?callWorkersAI(env,msgs,{max_tokens:512,temperature:0,timeout_ms:20000,trace}):`${AI_ERR} provider غیرفعال یا binding در دسترس نیست`),
           probe("Groq",GROQ_MODEL_DEFAULT,trace=>groqReady?callGroq(groqKey,msgs,{max_tokens:128,temperature:0,trace}):`${AI_ERR} provider غیرفعال یا تنظیمات کامل نیست`),
-          probe("SambaNova",SAMBANOVA_MODEL_DEFAULT,trace=>sambaReady?callSambaNova(sambaKey,msgs,{max_tokens:1024,temperature:0,trace}):`${AI_ERR} provider غیرفعال یا کلید SAMBANOVA_API_KEY تنظیم نشده`),
+          probe("SambaNova",SAMBANOVA_MODEL_DEFAULT,trace=>sambaReady?callSambaNova(sambaKey,msgs,{max_tokens:512,temperature:0,timeout_ms:SAMBANOVA_PROBE_TIMEOUT_MS,trace}):`${AI_ERR} provider غیرفعال یا کلید SAMBANOVA_API_KEY تنظیم نشده`),
         ]);
         t+=results.join("\n")+"\n";
       }else t+="\nبرای تست زنده و مستقل هر چهار مسیر: /model test";
@@ -1718,6 +1720,7 @@ async function handleCommand(env, chatId, text, msgId) {
 // KayaAI uses only the confirmed DeepSeek model; other providers are fallback routes.
 const SAMBANOVA_API_URL = "https://api.sambanova.ai/v1/chat/completions";
 const SAMBANOVA_MODEL_DEFAULT = "gpt-oss-120b";
+const SAMBANOVA_PROBE_TIMEOUT_MS = 45000;
 const GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_MODEL_DEFAULT = "qwen/qwen3.8-27b";
 const WORKERS_AI_MODEL_DEFAULT = "@cf/qwen/qwen3.8-27b";
@@ -1885,7 +1888,10 @@ async function callAIInner(env, messages, opts = {}) {
   // Third fallback: SambaNova (text only, an independent provider/key).
   if(sambaReady&&withinBudget()){
     const providerStarted=Date.now();
-    const result=await callSambaNova(sambaKey,messages,opts);
+    // Last-resort provider may use the actual remaining deadline rather than
+    // the short per-provider timeout used by the earlier routes.
+    const remaining=opts.deadline_ms?Math.max(1,opts.deadline_ms-Date.now()-500):SAMBANOVA_PROBE_TIMEOUT_MS;
+    const result=await callSambaNova(sambaKey,messages,{...opts,timeout_ms:Math.min(remaining,SAMBANOVA_PROBE_TIMEOUT_MS)});
     await recordProviderEvent(env,"SambaNova",SAMBANOVA_MODEL_DEFAULT,!isAIError(result),Date.now()-providerStarted,result);
     if(!isAIError(result)){
       if(opts.trace){
@@ -1962,6 +1968,32 @@ async function callSambaNova(key,messages,opts={}){
   return callProvider({url:SAMBANOVA_API_URL,key,model:SAMBANOVA_MODEL_DEFAULT,effort:"low",samba:true},messages,opts,1);
 }
 
+// Explicitly queued, expiring maintenance probe. Atomic claim prevents duplicate
+// calls even with overlapping Cron invocations; no keys or response text are written.
+// A normal minute tick performs only a settings lookup.
+async function runPendingSambaNovaProbe(env){
+  const pendingKey="ops_sambanova_probe_pending",resultKey="ops_sambanova_probe_result";
+  const raw=await getSetting(env,pendingKey);
+  if(!raw)return;
+  let request=null;
+  try{request=JSON.parse(raw)}catch{}
+  const claim=await env.DB.prepare("DELETE FROM settings WHERE key=? AND value=?").bind(pendingKey,raw).run();
+  if(!(claim.meta?.changes>0))return;
+  if(!request||typeof request.id!=="string"||!/^[a-zA-Z0-9_-]{1,64}$/.test(request.id)||!Number.isFinite(request.expires_at)||request.expires_at<Date.now()||request.expires_at>Date.now()+300000)return;
+  const started=Date.now(),trace={primary:SAMBANOVA_MODEL_DEFAULT};
+  await setSetting(env,resultKey,JSON.stringify({id:request.id,state:"running",started_at:started,model:SAMBANOVA_MODEL_DEFAULT}));
+  const row=await env.DB.prepare("SELECT enabled,secret_enc FROM model_settings WHERE provider='sambanova'").first();
+  const key=row?.secret_enc?await decryptSecret(env,row.secret_enc).catch(()=>env.SAMBANOVA_API_KEY||""):(env.SAMBANOVA_API_KEY||"");
+  let result=row?.enabled===0||!key?`${AI_ERR} provider disabled or key missing`:
+    await callSambaNova(key,[{role:"user",content:"Reply with exactly OK."}],{max_tokens:512,temperature:0,timeout_ms:SAMBANOVA_PROBE_TIMEOUT_MS,trace});
+  const ok=!isAIError(result),elapsed=Date.now()-started;
+  const http=String(result).match(/HTTP\s+\d{3}/i);
+  const code=ok?null:http?http[0].toUpperCase():/timeout/i.test(result)?"timeout":/completion token limit/i.test(result)?"completion_limit":/disabled|missing/i.test(result)?"disabled":/network/i.test(result)?"network":"provider_error";
+  await recordProviderEvent(env,"SambaNova",SAMBANOVA_MODEL_DEFAULT,ok,elapsed,result);
+  await recordDashboardUsage(env,trace,ok,elapsed);
+  await setSetting(env,resultKey,JSON.stringify({id:request.id,state:"finished",started_at:started,finished_at:Date.now(),latency_ms:elapsed,model:SAMBANOVA_MODEL_DEFAULT,ok,error_code:code}));
+}
+
 async function callProvider(cfg, messages, opts, attempts) {
   let last = "";
   for (let attempt = 0; attempt < attempts; attempt++) {
@@ -1979,7 +2011,8 @@ async function callProvider(cfg, messages, opts, attempts) {
         break;
       }
       const ctl = new AbortController();
-      const timeoutMs = Math.max(1, Math.min(20000, Number(opts.timeout_ms) || 20000, opts.deadline_ms?opts.deadline_ms-Date.now():20000));
+      const providerLimit=cfg.samba?SAMBANOVA_PROBE_TIMEOUT_MS:20000;
+      const timeoutMs=Math.max(1,Math.min(providerLimit,Number(opts.timeout_ms)||providerLimit,opts.deadline_ms?opts.deadline_ms-Date.now():providerLimit));
       const timer = setTimeout(() => ctl.abort("provider timeout"), timeoutMs);
       let res, text;
       try {
