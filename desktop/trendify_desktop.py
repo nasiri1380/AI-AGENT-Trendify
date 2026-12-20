@@ -1,4 +1,4 @@
-"""Trendify Desktop 1.0: visible, read-only Windows companion for the owner's bot."""
+"""Trendify Desktop 1.1: visible, read-only Windows companion for the owner's bot."""
 from __future__ import annotations
 
 import argparse
@@ -51,7 +51,7 @@ def request(token: str, endpoint: str, body=None, *, binary=False):
     req = urllib.request.Request(BASE + endpoint, data=data, method="POST", headers={
         "Authorization": "Bearer " + token,
         "Content-Type": "application/octet-stream" if binary else "application/json",
-        "User-Agent": "TrendifyDesktop/1.0",
+        "User-Agent": "TrendifyDesktop/1.1",
     })
     try:
         with OPENER.open(req, timeout=45) as response:
@@ -248,19 +248,129 @@ def dpapi(data: bytes, *, decrypt=False) -> bytes:
 def config_path():
     return Path(os.environ["LOCALAPPDATA"]) / "TrendifyDesktop" / "config.json"
 
-def setup():
-    print("Create a device token in Telegram: /dashboard > Services > Devices.")
-    token = getpass.getpass("Paste the 64-character device token (hidden): ").strip()
+class SetupCancelled(Exception):
+    pass
+
+def clean_token(value: str) -> str:
+    # Permit clipboard whitespace and uppercase hex, but never silently remove internal characters.
+    token = value.strip().lower()
     if not HEX.fullmatch(token):
-        raise ValueError("Invalid token. Generate a new token in the Mini App.")
+        raise ValueError("Token must contain exactly 64 hexadecimal characters. Copy it again from Mini App.")
+    return token
+
+def select_root(value: str) -> Path:
     default = Path.home() / "TrendifyShare"
-    value = input(f"Allowed folder [Enter for {default}]: ").strip().strip('"')
-    if not value:
+    value = value.strip().strip('"')
+    path = Path(value) if value else default
+    if path == default:
         default.mkdir(exist_ok=True)
-    root = root_check(Path(value) if value else default)
+    return root_check(path)
+
+def setup_gui():
+    """Use an ordinary Windows text field rather than getpass/CMD for pasting."""
+    import tkinter as tk
+    from tkinter import ttk, filedialog, messagebox
+    window = tk.Tk()
+    window.title("Trendify Desktop 1.1 – Connect device")
+    window.resizable(True, False)
+    window.minsize(525, 320)
+    result = []
+    frame = ttk.Frame(window, padding=18)
+    frame.pack(fill="both", expand=True)
+    frame.columnconfigure(0, weight=1)
+    ttk.Label(frame, text="Connect your computer", font=("Segoe UI", 16, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
+    ttk.Label(frame, text="1. Telegram > /dashboard > Services > Devices > Create token.").grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 8))
+    ttk.Label(frame, text="Device token (64 characters)").grid(row=2, column=0, columnspan=2, sticky="w")
+    token_var = tk.StringVar()
+    token_field = ttk.Entry(frame, textvariable=token_var, show="*")
+    token_field.grid(row=3, column=0, sticky="ew", pady=5)
+    def paste_token():
+        try:
+            # No clipboard access until the user explicitly clicks Paste.
+            token_var.set(window.clipboard_get().strip())
+            token_field.icursor("end")
+            token_field.focus_set()
+            status.set("Token pasted. " + str(len(token_var.get())) + " characters.")
+        except tk.TclError:
+            status.set("Clipboard is empty. Copy the token from Telegram first.")
+    ttk.Button(frame, text="Paste token", command=paste_token).grid(row=3, column=1, padx=(8,0))
+    visible = tk.BooleanVar(value=False)
+    ttk.Checkbutton(frame, text="Show token", variable=visible, command=lambda: token_field.configure(show="" if visible.get() else "*")).grid(row=4, column=0, sticky="w")
+    ttk.Label(frame, text="2. Choose the one folder that Trendify may read.").grid(row=5, column=0, columnspan=2, sticky="w", pady=(12,3))
+    folder = tk.StringVar(value=str(Path.home() / "TrendifyShare"))
+    folder_field = ttk.Entry(frame, textvariable=folder)
+    folder_field.grid(row=6, column=0, sticky="ew", pady=5)
+    def browse():
+        selected = filedialog.askdirectory(parent=window, initialdir=str(Path.home()), mustexist=True)
+        if selected:
+            folder.set(selected)
+    ttk.Button(frame, text="Browse", command=browse).grid(row=6, column=1, padx=(8,0))
+    allowed = tk.BooleanVar(value=False)
+    ttk.Checkbutton(frame, text="I authorize read-only access to this folder.", variable=allowed).grid(row=7, column=0, columnspan=2, sticky="w", pady=(7,4))
+    status = tk.StringVar(value="Paste the token and choose a folder. The token is hidden by default.")
+    ttk.Label(frame, textvariable=status, wraplength=490).grid(row=8, column=0, columnspan=2, sticky="w", pady=(8,10))
+    def connect():
+        try:
+            token = clean_token(token_var.get())
+        except ValueError as exc:
+            status.set(str(exc))
+            token_field.focus_set()
+            return
+        if not allowed.get():
+            status.set("Please confirm read-only access to the selected folder.")
+            return
+        try:
+            root = select_root(folder.get())
+        except (OSError, ValueError) as exc:
+            status.set("Folder could not be used. Choose TrendifyShare or another specific local folder.")
+            return
+        result.append((token, root))
+        token_var.set("")
+        window.destroy()
+    def cancel():
+        token_var.set("")
+        window.destroy()
+    ttk.Button(frame, text="Connect", command=connect).grid(row=9, column=0, sticky="e")
+    ttk.Button(frame, text="Cancel", command=cancel).grid(row=9, column=1, padx=(8,0))
+    window.protocol("WM_DELETE_WINDOW", cancel)
+    window.after(100, token_field.focus_set)
+    window.mainloop()
+    if not result:
+        raise SetupCancelled()
+    return result[0]
+
+def setup_console():
+    print("Create a device token in Telegram: /dashboard > Services > Devices.")
+    print("Token input is hidden. Paste using right-click or Ctrl+V and then press Enter.")
+    while True:
+        try:
+            token = clean_token(getpass.getpass("Device token (hidden): "))
+            break
+        except ValueError as exc:
+            print(str(exc))
+    default = Path.home() / "TrendifyShare"
+    value = input(f"Allowed folder [Enter for {default}]: ")
+    root = select_root(value)
     print("Only files in this folder may be searched and transferred:", root)
     if input("Authorize read-only access to this folder? Type YES: ").strip() != "YES":
-        raise ValueError("Setup canceled.")
+        raise SetupCancelled()
+    return token, root
+
+def setup(force_console=False):
+    if force_console:
+        token, root = setup_console()
+    else:
+        try:
+            import tkinter as tk
+        except ImportError:
+            print("Graphical setup is unavailable (Tkinter missing). Using console setup.")
+            token, root = setup_console()
+        else:
+            try:
+                token, root = setup_gui()
+            except tk.TclError:
+                print("Graphical setup could not open. Using console setup.")
+                token, root = setup_console()
     cfg = config_path()
     cfg.parent.mkdir(exist_ok=True)
     # Save only DPAPI-protected credential; the first poll authenticates it.
@@ -367,6 +477,7 @@ def run(token, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--setup", action="store_true", help="Pair a device again and choose its folder.")
+    parser.add_argument("--console-setup", action="store_true", help="Use the console setup only if needed.")
     parser.add_argument("--forget", action="store_true", help="Remove only the local saved configuration.")
     args = parser.parse_args()
     if os.name != "nt":
@@ -377,8 +488,11 @@ def main():
         print("Local configuration removed. Revoke the device in Telegram too.")
         return 0
     try:
-        token, root = setup() if args.setup or not config_path().exists() else load_config()
+        token, root = setup(args.console_setup) if args.setup or args.console_setup or not config_path().exists() else load_config()
         return run(token, root)
+    except SetupCancelled:
+        print("Setup canceled. No new credentials saved.")
+        return 0
     except KeyboardInterrupt:
         print("\nTrendify Desktop stopped.")
         return 0
