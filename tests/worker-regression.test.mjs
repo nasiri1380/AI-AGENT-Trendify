@@ -18,7 +18,7 @@ function makeEnv({fail=false,oldSchema=false}={}){
     calls.push(JSON.parse(options.body));
     return Response.json(failure?{ok:false,description:"synthetic delivery error"}:{ok:true,result:{message_id:42}},{status:failure?503:200});
   };
-  const context=vm.createContext({URL,Request,Response,Headers,Blob,FormData,AbortController,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,DataView,crypto:webcrypto,btoa,atob,setTimeout,clearTimeout,console,Intl,Date:TestDate,JSON,Map,Set,Math,Number,String,Object,RegExp,Promise,Error,TypeError,parseInt,isNaN,fetch:telegram,DecompressionStream});
+  const context=vm.createContext({URL,URLSearchParams,Request,Response,Headers,Blob,FormData,AbortController,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,DataView,crypto:webcrypto,btoa,atob,setTimeout,clearTimeout,console,Intl,Date:TestDate,JSON,Map,Set,Math,Number,String,Object,RegExp,Promise,Error,TypeError,parseInt,isNaN,fetch:telegram,DecompressionStream});
   vm.runInContext(src.replace(/^export default \{$/m,"globalThis.__worker = {"),context);
   function prepare(q){let args=[];return {bind(...a){args=a;return this},async all(){return {results:sql.prepare(q).all(...args)}},async first(){return sql.prepare(q).get(...args)??null},async run(){return {meta:{changes:Number(sql.prepare(q).run(...args).changes)}}}}}
   const env={DB:{prepare,async batch(stmts){const r=[];for(const st of stmts)r.push(await st.run());return r}},OWNER_ID:"123",TELEGRAM_TOKEN:"test-token",TIMEZONE:"Asia/Tehran",GITHUB_TOKEN:"fake"};
@@ -165,4 +165,81 @@ test("direct registration is idempotent across webhook retries, without moving t
   t.tick(180000);
   await t.context.createPlannerReminder(t.env,request,"123",t.now(),undefined,"message:99");
   assert.equal(select(t.sql).length,1);assert.equal(select(t.sql)[0].remind_at,original);
+});
+
+const groqEndpoint="https://api.groq.com/openai/v1/chat/completions";
+const groqModel="qwen/qwen3.8-27b";
+const answer=(content="OK")=>Response.json({choices:[{message:{content}}],usage:{prompt_tokens:4,completion_tokens:1,total_tokens:5}});
+test("Groq is the third route only after DeepSeek and Workers AI fail",async()=>{
+  const t=makeEnv(); await t.context.ensureSchema(t.env);
+  t.env.KAYA_API_KEY="synthetic-kaya";t.env.GROQ_API_KEY="synthetic-groq";
+  t.env.AI_API_KEY="obsolete-google-key";t.env.AI_API_URL="https://old.example.invalid";
+  const routes=[];
+  t.env.AI={run:async()=>{routes.push("workers");throw Error("synthetic Workers AI failure")}};
+  t.context.fetch=async(url,options)=>{
+    if(url===groqEndpoint){
+      routes.push("groq");
+      const body=JSON.parse(options.body);
+      assert.equal(options.headers.Authorization,"Bearer synthetic-groq");
+      assert.equal(options.redirect,"error");
+      assert.equal(body.model,groqModel);assert.equal(body.reasoning_effort,"none");assert.equal(body.max_completion_tokens,1500);assert.equal(body.max_tokens,undefined);
+      return answer();
+    }
+    assert.ok(String(url).startsWith("https://kayaai.ir/"));routes.push("deepseek");
+    return Response.json({error:"synthetic outage"},{status:503});
+  };
+  const trace={};const result=await t.context.callAI(t.env,[{role:"user",content:"سلام"}],{trace});
+  assert.equal(result,"OK");assert.deepEqual(routes,["deepseek","workers","groq"]);
+  assert.equal(trace.provider,"Groq");assert.equal(trace.primary,groqModel);
+  assert.equal(t.sql.prepare("SELECT provider FROM provider_events WHERE ok=1").get().provider,"Groq");
+});
+test("healthy primary and first fallback never call Groq",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.KAYA_API_KEY="fake";t.env.GROQ_API_KEY="fake";
+  let calls=0;t.context.fetch=async(url)=>{calls++;assert.ok(String(url).startsWith("https://kayaai.ir/"));return answer("primary")};
+  t.env.AI={run:async()=>{throw Error("must not call")}};
+  assert.equal(await t.context.callAI(t.env,[{role:"user",content:"test"}]),"primary");assert.equal(calls,1);
+  delete t.env.KAYA_API_KEY;
+  t.env.AI={run:async()=>({response:"first fallback"})};
+  assert.equal(await t.context.callAI(t.env,[{role:"user",content:"test"}]),"first fallback");assert.equal(calls,1);
+});
+test("Groq vision uses the same endpoint and skips text-only DeepSeek",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.KAYA_API_KEY="fake";t.env.GROQ_API_KEY="synthetic";
+  const messages=[{role:"user",content:[{type:"text",text:"تصویر چیست؟"},{type:"image_url",image_url:{url:"data:image/png;base64,AAAA"}}]}];
+  t.context.fetch=async(url,options)=>{assert.equal(url,groqEndpoint);assert.deepEqual(JSON.parse(options.body).messages,messages);return answer("vision")};
+  const trace={};assert.equal(await t.context.callAI(t.env,messages,{trace}),"vision");assert.match(trace.route,/vision fallback/);
+});
+test("obsolete Google credentials are ignored and disabled Groq is not called",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  t.env.AI_API_KEY="obsolete-key";t.env.AI_API_URL="https://old.example.invalid";t.env.AI_MODEL="obsolete-model";
+  let calls=0;t.context.fetch=async()=>{calls++;return answer()};
+  const input=[{role:"user",content:"test"}];
+  assert.match(await t.context.callAI(t.env,input),/GROQ_API_KEY/);assert.equal(calls,0);
+  t.env.GROQ_API_KEY="synthetic";
+  t.sql.prepare("INSERT INTO model_settings VALUES('groq',NULL,0,?)").run(t.now());
+  assert.match(await t.context.callAI(t.env,input),/GROQ_API_KEY/);assert.equal(calls,0);
+});
+test("dashboard securely stores Groq key and reports the new routing order",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.VAULT_KEY="synthetic-vault-key-with-enough-entropy";
+  // Produce valid Telegram init-data in the same manner as the Telegram web app.
+  const params=new URLSearchParams({auth_date:String(Math.floor(t.now()/1000)),user:JSON.stringify({id:123,first_name:"Test"})});
+  const data=[...params.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>k+"="+v).join("\n");
+  const hmacKey=await t.context.dashSign(new TextEncoder().encode("WebAppData"),t.env.TELEGRAM_TOKEN);
+  params.set("hash",Array.from(new Uint8Array(await t.context.dashSign(hmacKey,data)),x=>x.toString(16).padStart(2,"0")).join(""));
+  const api=async(path,method="GET",body)=>{const url="https://worker.example/api/dashboard/"+path;return t.context.dashboardApi(new Request(url,{method,headers:{"X-Tg-Init":params.toString(),"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),t.env,new URL(url))};
+  let res=await api("models");let modelInfo=await res.json();assert.deepEqual(modelInfo.route,["deepseek","qwen","groq"]);assert.equal(modelInfo.items[2].keyConfigured,false);
+  res=await api("models/groq","POST",{key:"synthetic-vault-groq",enabled:true});assert.equal(res.status,200);
+  const stored=t.sql.prepare("SELECT secret_enc FROM model_settings WHERE provider='groq'").get().secret_enc;
+  assert.ok(stored);assert.notEqual(stored,"synthetic-vault-groq");
+  modelInfo=await (await api("models")).json();assert.equal(modelInfo.items[2].keySource,"vault");assert.equal(modelInfo.items[2].keyConfigured,true);
+  assert.ok(!JSON.stringify(modelInfo).includes("synthetic-vault-groq"));
+  t.context.fetch=async(url,options)=>{assert.equal(url,groqEndpoint);assert.equal(options.headers.Authorization,"Bearer synthetic-vault-groq");return answer()};
+  assert.equal(await t.context.callAI(t.env,[{role:"user",content:"test"}]),"OK");
+  assert.equal((await api("models/gemini","POST",{enabled:true,key:"old"})).status,404);
+});
+test("Groq rate limits are diagnosed without leaking upstream content or credentials",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.GROQ_API_KEY="synthetic-secret";
+  t.context.fetch=async()=>Response.json({error:{message:"synthetic-secret private message"}},{status:429});
+  const r=await t.context.callAI(t.env,[{role:"user",content:"test"}]);
+  assert.match(r,/HTTP 429/);assert.ok(!r.includes("synthetic-secret"));assert.ok(!r.includes("private message"));
+  assert.equal(t.sql.prepare("SELECT error_code FROM provider_events WHERE provider='Groq'").get().error_code,"HTTP 429");
 });
