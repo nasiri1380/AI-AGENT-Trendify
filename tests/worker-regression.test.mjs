@@ -169,10 +169,12 @@ test("direct registration is idempotent across webhook retries, without moving t
 
 const groqEndpoint="https://api.groq.com/openai/v1/chat/completions";
 const groqModel="qwen/qwen3.8-27b";
+const bynaraEndpoint="https://router.bynara.id/v1/chat/completions";
+const bynaraModel="glm-5.3-flash-free";
 const answer=(content="OK")=>Response.json({choices:[{message:{content}}],usage:{prompt_tokens:4,completion_tokens:1,total_tokens:5}});
 test("Groq is the third route only after DeepSeek and Workers AI fail",async()=>{
   const t=makeEnv(); await t.context.ensureSchema(t.env);
-  t.env.KAYA_API_KEY="synthetic-kaya";t.env.GROQ_API_KEY="synthetic-groq";
+  t.env.KAYA_API_KEY="synthetic-kaya";t.env.GROQ_API_KEY="synthetic-groq";t.env.BYNARA_API_KEY="synthetic-bynara";
   t.env.AI_API_KEY="obsolete-google-key";t.env.AI_API_URL="https://old.example.invalid";
   const routes=[];
   t.env.AI={run:async()=>{routes.push("workers");throw Error("synthetic Workers AI failure")}};
@@ -218,7 +220,7 @@ test("obsolete Google credentials are ignored and disabled Groq is not called",a
   t.sql.prepare("INSERT INTO model_settings VALUES('groq',NULL,0,?)").run(t.now());
   assert.match(await t.context.callAI(t.env,input),/GROQ_API_KEY/);assert.equal(calls,0);
 });
-test("dashboard securely stores Groq key and reports the new routing order",async()=>{
+test("dashboard securely stores Groq and Bynara keys and reports the new routing order",async()=>{
   const t=makeEnv();await t.context.ensureSchema(t.env);t.env.VAULT_KEY="synthetic-vault-key-with-enough-entropy";
   // Produce valid Telegram init-data in the same manner as the Telegram web app.
   const params=new URLSearchParams({auth_date:String(Math.floor(t.now()/1000)),user:JSON.stringify({id:123,first_name:"Test"})});
@@ -226,7 +228,7 @@ test("dashboard securely stores Groq key and reports the new routing order",asyn
   const hmacKey=await t.context.dashSign(new TextEncoder().encode("WebAppData"),t.env.TELEGRAM_TOKEN);
   params.set("hash",Array.from(new Uint8Array(await t.context.dashSign(hmacKey,data)),x=>x.toString(16).padStart(2,"0")).join(""));
   const api=async(path,method="GET",body)=>{const url="https://worker.example/api/dashboard/"+path;return t.context.dashboardApi(new Request(url,{method,headers:{"X-Tg-Init":params.toString(),"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),t.env,new URL(url))};
-  let res=await api("models");let modelInfo=await res.json();assert.deepEqual(modelInfo.route,["deepseek","qwen","groq"]);assert.equal(modelInfo.items[2].keyConfigured,false);
+  let res=await api("models");let modelInfo=await res.json();assert.deepEqual(modelInfo.route,["deepseek","qwen","groq","bynara"]);assert.equal(modelInfo.items[2].keyConfigured,false);
   res=await api("models/groq","POST",{key:"synthetic-vault-groq",enabled:true});assert.equal(res.status,200);
   const stored=t.sql.prepare("SELECT secret_enc FROM model_settings WHERE provider='groq'").get().secret_enc;
   assert.ok(stored);assert.notEqual(stored,"synthetic-vault-groq");
@@ -234,6 +236,21 @@ test("dashboard securely stores Groq key and reports the new routing order",asyn
   assert.ok(!JSON.stringify(modelInfo).includes("synthetic-vault-groq"));
   t.context.fetch=async(url,options)=>{assert.equal(url,groqEndpoint);assert.equal(options.headers.Authorization,"Bearer synthetic-vault-groq");return answer()};
   assert.equal(await t.context.callAI(t.env,[{role:"user",content:"test"}]),"OK");
+  assert.equal(modelInfo.items[3].model,bynaraModel);
+  assert.equal(modelInfo.items[3].keyConfigured,false);
+  assert.equal((await api("models/bynara","POST",{key:"synthetic-vault-bynara",enabled:true})).status,200);
+  const bynaraCipher=t.sql.prepare("SELECT secret_enc FROM model_settings WHERE provider='bynara'").get().secret_enc;
+  assert.ok(bynaraCipher);assert.notEqual(bynaraCipher,"synthetic-vault-bynara");
+  modelInfo=await (await api("models")).json();
+  assert.equal(modelInfo.items[3].keySource,"vault");assert.equal(modelInfo.items[3].keyConfigured,true);
+  assert.ok(!JSON.stringify(modelInfo).includes("synthetic-vault-bynara"));
+  assert.equal((await api("models/groq","POST",{enabled:false})).status,200);
+  t.context.fetch=async(url,options)=>{assert.equal(url,bynaraEndpoint);assert.equal(options.headers.Authorization,"Bearer synthetic-vault-bynara");return answer("GLM")};
+  assert.equal(await t.context.callAI(t.env,[{role:"user",content:"test"}]),"GLM");
+  assert.equal((await api("models/bynara","POST",{enabled:false})).status,200);
+  assert.match(await t.context.callAI(t.env,[{role:"user",content:"test"}]),/BYNARA_API_KEY/);
+  assert.equal((await api("models/bynara","DELETE")).status,200);
+  assert.equal((await (await api("models")).json()).items[3].keyConfigured,false);
   assert.equal((await api("models/gemini","POST",{enabled:true,key:"old"})).status,404);
   assert.equal((await api("models/sambanova","POST",{enabled:true,key:"old"})).status,404);
   assert.equal((await api("models/sambanova","DELETE")).status,404);
@@ -269,19 +286,20 @@ test("reasoning-only truncated completions are diagnosed without exposing reason
   assert.match(deepseek,/completion token limit/);assert.ok(!deepseek.includes("private synthetic reasoning"));assert.ok(!deepseek.includes("HTTP 200"));
 });
 test("model test independently probes all routes with enough completion tokens and actual line breaks",async()=>{
-  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.KAYA_API_KEY="fake";t.env.GROQ_API_KEY="fake";
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.KAYA_API_KEY="fake";t.env.GROQ_API_KEY="fake";t.env.BYNARA_API_KEY="fake";
   const probes=[];let output;
   t.env.AI={run:async(model,body)=>{probes.push("workers");assert.equal(body.max_completion_tokens,512);return {choices:[{message:{content:"OK"}}]}}};
   t.context.fetch=async(url,opts)=>{
     const body=JSON.parse(opts.body);
     if(String(url).includes("api.telegram.org")){output=body.text;return Response.json({ok:true,result:{message_id:42}})}
     if(url===groqEndpoint){probes.push("groq");assert.equal(opts.redirect,"manual");assert.equal(body.max_completion_tokens,128);assert.equal(body.reasoning_effort,"none");}
+    else if(url===bynaraEndpoint){probes.push("bynara");assert.equal(opts.redirect,"manual");assert.equal(body.model,bynaraModel);assert.equal(body.max_tokens,1024);}
     else{probes.push("deepseek");assert.equal(body.max_tokens,1024);}
     assert.equal(body.messages[0].content,"Reply with exactly OK.");return answer();
   };
   await t.context.handleCommand(t.env,"123","/model test",1234);
-  assert.deepEqual(probes.sort(),["deepseek","groq","workers"]);
-  for(const name of ["DeepSeek","Workers AI / Qwen","Groq"])assert.ok(output.includes(name+": ✅"),output);
+  assert.deepEqual(probes.sort(),["bynara","deepseek","groq","workers"]);
+  for(const name of ["DeepSeek","Workers AI / Qwen","Groq","Bynara"])assert.ok(output.includes(name+": ✅"),output);
   assert.ok(output.includes("\n"));assert.ok(!output.includes("\\n"));
 });
 
@@ -327,4 +345,63 @@ test("hidden Mini App views retain authenticated backend data and reminder deliv
   for(const path of ["automations","agents","improvements"]){assert.equal((await api(path)).status,200)}
   await t.context.createPlannerReminder(t.env,{title:"reminder preserved",in_minutes:1},"123");
   t.tick(60000);await t.context.runDuePlannerReminders(t.env,t.now());assert.ok(select(t.sql)[0].sent_at);
+});
+
+test("Bynara GLM is the fourth text route, only after the original three fail",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  Object.assign(t.env,{KAYA_API_KEY:"synthetic-kaya",GROQ_API_KEY:"synthetic-groq",BYNARA_API_KEY:"synthetic-bynara",BYNARA_API_URL:"https://ignored.example/",BYNARA_MODEL:"paid-model"});
+  const routes=[],messages=[{role:"user",content:"test"}],trace={};
+  t.env.AI={run:async()=>{routes.push("qwen");return {response:""}}};
+  t.context.fetch=async(url,options)=>{
+    if(url===bynaraEndpoint){
+      routes.push("bynara");
+      assert.equal(options.headers.Authorization,"Bearer synthetic-bynara");
+      assert.equal(options.redirect,"manual");
+      const body=JSON.parse(options.body);
+      assert.equal(body.model,bynaraModel);assert.deepEqual(body.messages,messages);
+      assert.equal(body.max_tokens,1500);assert.equal(body.max_completion_tokens,undefined);
+      return Response.json({choices:[{message:{content:"GLM answer",reasoning_content:"private"}}],usage:{prompt_tokens:10,completion_tokens:20,total_tokens:30}});
+    }
+    routes.push(url===groqEndpoint?"groq":"deepseek");
+    return Response.json({error:"unavailable"},{status:503});
+  };
+  assert.equal(await t.context.callAI(t.env,messages,{trace}),"GLM answer");
+  assert.deepEqual(routes,["deepseek","qwen","groq","bynara"]);
+  assert.equal(trace.provider,"Bynara");assert.equal(trace.primary,bynaraModel);assert.equal(trace.usage.total_tokens,30);
+  assert.equal(t.sql.prepare("SELECT provider FROM provider_events WHERE ok=1").get().provider,"Bynara");
+  assert.equal(JSON.parse(await t.context.getSetting(t.env,"fallback_event")).provider,"bynara");
+});
+test("Bynara is skipped for images, missing or disabled keys, and expired deadlines",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const messages=[{role:"user",content:"test"}];let calls=0;
+  t.context.fetch=async()=>{calls++;return answer()};
+  assert.match(await t.context.callAI(t.env,messages),/BYNARA_API_KEY/);
+  t.env.BYNARA_API_KEY="synthetic";
+  assert.match(await t.context.callAI(t.env,[{role:"user",content:[{type:"image_url",image_url:{url:"data:image/png;base64,AAAA"}}]}]),/همه مسیرهای مدل ناموفق/);
+  assert.match(await t.context.callAI(t.env,messages,{deadline_ms:t.now()+100}),/shared request deadline/);
+  t.sql.prepare("INSERT INTO model_settings VALUES('bynara',NULL,0,?)").run(t.now());
+  assert.match(await t.context.callAI(t.env,messages),/BYNARA_API_KEY/);assert.equal(calls,0);
+});
+test("Bynara uses a bounded share of the existing deadline without extending it",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  Object.assign(t.env,{KAYA_API_KEY:"fake",GROQ_API_KEY:"fake",BYNARA_API_KEY:"fake",AI:{run:async()=>({response:""})}});
+  const timeouts=[];
+  const original=t.context.callProvider;
+  // Obtain the exact internal error prefix used by isAIError.
+  t.context.callProvider=async(cfg,messages,opts)=>{timeouts.push(opts.timeout_ms);if(cfg.bynara)return "OK";t.tick(opts.timeout_ms);return vm.runInContext("AI_ERR",t.context)+" simulated";};
+  t.context.callWorkersAI=async(env,messages,opts)=>{timeouts.push(opts.timeout_ms);t.tick(opts.timeout_ms);return vm.runInContext("AI_ERR",t.context)+" simulated";};
+  const deadline=t.now()+36000;
+  assert.equal(await t.context.callAI(t.env,[{role:"user",content:"test"}],{timeout_ms:12000,deadline_ms:deadline}),"OK");
+  assert.equal(timeouts.length,4);assert.ok(timeouts.every(ms=>ms>8000&&ms<=12000));assert.ok(t.now()+timeouts[3]<=deadline);
+  t.context.callProvider=original;
+});
+test("Bynara rejects redirects and sanitizes upstream and network errors",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.BYNARA_API_KEY="synthetic-secret";
+  const messages=[{role:"user",content:"test"}];let calls=0;
+  t.context.fetch=async(url,options)=>{calls++;assert.equal(url,bynaraEndpoint);assert.equal(options.redirect,"manual");return new Response(null,{status:307,headers:{Location:"https://unexpected.example/"}})};
+  assert.match(await t.context.callAI(t.env,messages),/HTTP 307: Bynara redirect refused/);assert.equal(calls,1);
+  t.context.fetch=async()=>Response.json({error:{message:"synthetic-secret private message"}},{status:429});
+  const error=await t.context.callAI(t.env,messages);assert.match(error,/HTTP 429/);assert.ok(!error.includes("synthetic-secret"));assert.ok(!error.includes("private message"));
+  t.context.fetch=async()=>{throw Error("synthetic-secret private network error")};
+  const network=await t.context.callAI(t.env,messages);assert.match(network,/network: Bynara request failed/);assert.ok(!network.includes("synthetic-secret"));
 });
