@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from trendify_desktop import search, approved_file, read_file, root_check, dpapi, Metrics, LIMIT
+from trendify_desktop import search, approved_file, read_file, root_check, dpapi, Metrics, clean_token, LIMIT
 
 class DesktopTests(unittest.TestCase):
     def setUp(self):
@@ -54,6 +54,14 @@ class DesktopTests(unittest.TestCase):
             approved_file(self.root, {"key":"fake"}, {})
         with self.assertRaises(ValueError):
             root_check(Path(self.root.anchor))
+
+    def test_pasted_token_validation(self):
+        token = "ab01" * 16
+        self.assertEqual(clean_token(token), token)
+        self.assertEqual(clean_token("  " + token.upper() + "\r\n"), token)
+        for bad in ("", token[:-1], token+"a", token[:32]+" "+token[32:], "z"*64):
+            with self.assertRaises(ValueError):
+                clean_token(bad)
 
     @unittest.skipUnless(os.name=="nt", "Windows DPAPI and metrics")
     def test_windows_native_services(self):
