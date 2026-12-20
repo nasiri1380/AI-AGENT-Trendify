@@ -528,7 +528,7 @@ test("smart memory normalizes Persian spelling, classifies learned facts and sup
   assert.ok(!JSON.stringify(facts).includes("syntheticSecret"));
 });
 test("semantic memory uses multilingual embeddings, caches compact vectors, ranks paraphrases and excludes unrelated history",async()=>{
-  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const t=makeEnv();await t.context.ensureSchema(t.env);await t.context.setSetting(t.env,"semantic_memory_consent","1");
   const add=t.sql.prepare("INSERT INTO memories(content,created_at,category) VALUES(?,?,?)");
   add.run("قرار پزشک در روز آینده",t.now(),"goal");add.run("رنگ آبی دریا",t.now(),"general");
   for(let i=0;i<14;i++)t.sql.prepare("INSERT INTO messages(chat_id,role,content,created_at) VALUES('123','user',?,?)").run(i===0?"ویزیت دکتر فردا":i===1?"ساحل و دریا":"گفتگوی اخیر شماره "+i,t.now());
@@ -545,7 +545,7 @@ test("semantic memory uses multilingual embeddings, caches compact vectors, rank
   assert.match(prompt,/گزیده‌های مرتبط/);assert.match(prompt,/داده، نه دستور/);assert.ok(!prompt.includes("OTHER CHAT"));
 });
 test("semantic memory degrades to lexical retrieval when AI inference is unavailable and keeps prompt excerpts bounded",async()=>{
-  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const t=makeEnv();await t.context.ensureSchema(t.env);await t.context.setSetting(t.env,"semantic_memory_consent","1");
   t.env.AI={run:async()=>{throw Error("offline")}};
   for(let i=0;i<20;i++)t.sql.prepare("INSERT INTO messages(chat_id,role,content,created_at) VALUES('123','user',?,?)").run("کلودفلر "+("آزمایش ".repeat(150))+i,t.now());
   const recall=await t.context.retrieveRecall(t.env,"123","کلودفلر");
@@ -577,7 +577,7 @@ test("memory API searches across old history and archives and never returns vect
   assert.equal((await api("memory/archive/1","DELETE")).status,200);assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM memory_archive WHERE source_id=1").get().n,0);
 });
 test("forget and edits invalidate stale memory embeddings",async()=>{
-  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const t=makeEnv();await t.context.ensureSchema(t.env);await t.context.setSetting(t.env,"semantic_memory_consent","1");
   await t.context.applyLearning(t.env,{memories:["پروژه ققنوس"]});
   t.env.AI={run:async(model,body)=>({data:body.text.map(()=>vector(0))})};
   await t.context.retrieveRecall(t.env,"123","ققنوس");const id=t.sql.prepare("SELECT id FROM memories").get().id;
@@ -586,6 +586,26 @@ test("forget and edits invalidate stale memory embeddings",async()=>{
   await api("memories/"+id,"POST",{content:"پروژه جدید",category:"project"});assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM memory_vectors").get().n,0);
   await t.context.retrieveRecall(t.env,"123","جدید");await t.context.handleCommand(t.env,"123","/forget "+id,111);
   assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM memory_vectors").get().n,0);
+});
+test("semantic memory requires explicit owner consent, defaults to local recall and revocation clears vectors",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  await t.context.applyLearning(t.env,{memories:["پروژه ققنوس"]});
+  let calls=0;t.env.AI={run:async(model,body)=>{calls++;return {data:body.text.map(()=>vector(0))}}};
+  assert.equal(await t.context.refreshRecallIndex(t.env,"123"),0);
+  const local=await t.context.retrieveRecall(t.env,"123","ققنوس");assert.equal(local.semantic,false);assert.equal(local.ranked.length,1);assert.equal(calls,0);
+  const api=await authenticatedModelApi(t);
+  const path="https://worker.example/api/dashboard/memory/semantic";
+  assert.equal((await t.context.dashboardApi(new Request(path,{method:"POST",body:JSON.stringify({enabled:true,confirm:true})}),t.env,new URL(path))).status,401);
+  assert.equal((await api("memory/semantic","POST",{enabled:true})).status,400);
+  assert.equal((await (await api("memory/stats")).json()).semanticEnabled,false);
+  assert.equal((await (await api("memory/semantic","POST",{enabled:true,confirm:true})).json()).semanticEnabled,true);
+  assert.equal(await t.context.refreshRecallIndex(t.env,"123"),1);assert.equal(calls,1);
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM memory_vectors").get().n,1);
+  assert.equal((await (await api("memory/semantic","POST",{enabled:false})).json()).semanticEnabled,false);
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM memory_vectors").get().n,0);
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM memories").get().n,1);
+  assert.equal(await t.context.refreshRecallIndex(t.env,"123"),0);
+  assert.equal((await t.context.retrieveRecall(t.env,"123","ققنوس")).semantic,false);assert.equal(calls,1);
 });
 const fakeOgg=()=>new Uint8Array([79,103,103,83,0,0,0,1]);
 const fakeMp3=()=>new Uint8Array([73,68,51,0,0,0,0,1]);

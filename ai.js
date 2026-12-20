@@ -1529,12 +1529,15 @@ async function withDeadline(promise,ms){
   try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("deadline")),ms)})])}
   finally{if(timer)clearTimeout(timer)}
 }
+async function recallSemanticAllowed(env){
+  return (await getSetting(env,"semantic_memory_consent").catch(()=>null))==="1";
+}
 async function recallEmbeddings(env,texts,ms=2300){
-  if(!env.AI||typeof env.AI.run!=="function"||!texts.length)return [];
+  if(!env.AI||typeof env.AI.run!=="function"||!texts.length||!await recallSemanticAllowed(env))return [];
   try{
     const result=await withDeadline(env.AI.run(RECALL_MODEL,{text:texts}),ms);
     const vectors=result?.data??result?.result?.data;
-    if(!Array.isArray(vectors)||vectors.length!==texts.length)return [];
+    if(!Array.isArray(vectors)||vectors.length!==texts.length||!await recallSemanticAllowed(env))return [];
     return vectors.map(packRecallVector);
   }catch{return []}
 }
@@ -1571,13 +1574,13 @@ async function cacheRecallVectors(env,items,vectors){
     // Do not cache an entry after its source was deleted by /reset, restore or /forget.
     const table=x.kind==="memory"?"memories":x.kind==="message"?"messages":"memory_archive";
     const id=x.kind==="archive"?"source_id":"id";
-    writes.push(env.DB.prepare("INSERT INTO memory_vectors(kind,ref_id,model,fingerprint,vector,created_at) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM "+table+" WHERE "+id+"=?) ON CONFLICT(kind,ref_id) DO UPDATE SET model=excluded.model,fingerprint=excluded.fingerprint,vector=excluded.vector,created_at=excluded.created_at").bind(x.kind,x.id,RECALL_MODEL,x.fingerprint,vector,Date.now(),x.id));
+    writes.push(env.DB.prepare("INSERT INTO memory_vectors(kind,ref_id,model,fingerprint,vector,created_at) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM "+table+" WHERE "+id+"=?) AND EXISTS(SELECT 1 FROM settings WHERE key='semantic_memory_consent' AND value='1') ON CONFLICT(kind,ref_id) DO UPDATE SET model=excluded.model,fingerprint=excluded.fingerprint,vector=excluded.vector,created_at=excluded.created_at").bind(x.kind,x.id,RECALL_MODEL,x.fingerprint,vector,Date.now(),x.id));
     x.vector=vector;
   }
   if(writes.length)await env.DB.batch(writes).catch(()=>{});
 }
 async function refreshRecallIndex(env,chatId){
-  if(!env.AI||typeof env.AI.run!=="function"||!chatId)return 0;
+  if(!env.AI||typeof env.AI.run!=="function"||!chatId||!await recallSemanticAllowed(env))return 0;
   const groups=await Promise.all([
     env.DB.prepare("SELECT m.id,m.content,m.category,m.created_at FROM memories m LEFT JOIN memory_vectors v ON v.kind='memory' AND v.ref_id=m.id AND v.model=? WHERE v.ref_id IS NULL ORDER BY m.id DESC LIMIT ?").bind(RECALL_MODEL,RECALL_INDEX_BATCH).all(),
     env.DB.prepare("SELECT m.id,m.role,m.content,m.created_at FROM messages m LEFT JOIN memory_vectors v ON v.kind='message' AND v.ref_id=m.id AND v.model=? WHERE m.chat_id=? AND v.ref_id IS NULL AND m.content NOT LIKE '(گزارش داخلی)%' AND m.content NOT LIKE '[سیستم]%' AND m.id NOT IN (SELECT id FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT ?) ORDER BY m.id DESC LIMIT ?").bind(RECALL_MODEL,chatId,chatId,HISTORY_LIMIT,RECALL_INDEX_BATCH*3).all(),
@@ -1644,7 +1647,8 @@ async function archiveOldMessages(env,chatId){
 }
 function recallDisplayItem(x){return {id:x.id,kind:x.kind,role:x.role||"",category:x.category||"",content:x.content,created_at:x.created_at}}
 async function recallStats(env,chatId){
-  return await env.DB.prepare("SELECT (SELECT COUNT(*) FROM memories) AS facts,(SELECT COUNT(*) FROM memory_archive WHERE chat_id=?) AS archives,(SELECT COUNT(*) FROM memory_vectors) AS indexed,(SELECT COUNT(*) FROM messages WHERE chat_id=?) AS messages").bind(chatId,chatId).first();
+  const counts=await env.DB.prepare("SELECT (SELECT COUNT(*) FROM memories) AS facts,(SELECT COUNT(*) FROM memory_archive WHERE chat_id=?) AS archives,(SELECT COUNT(*) FROM memory_vectors) AS indexed,(SELECT COUNT(*) FROM messages WHERE chat_id=?) AS messages").bind(chatId,chatId).first();
+  return {...counts,semanticEnabled:await recallSemanticAllowed(env)};
 }
 
 // ==================== یادگیری ====================
@@ -1936,7 +1940,7 @@ async function handleCommand(env, chatId, text, msgId) {
       return send(env, chatId, "تاریخچه گفتگو و گزیده‌های آرشیوی پاک شدند (حافظه و اسکیل‌ها حفظ شدند).");
 
     case "/recall": {
-      if(!arg)return send(env,chatId,"برای جست‌وجوی معنایی در حافظه و گفتگوهای قدیمی: /recall عبارت");
+      if(!arg)return send(env,chatId,"برای جست‌وجوی حافظه و گفتگوهای قدیمی: /recall عبارت\nحالت معنایی از بخش حافظه مینی‌اپ قابل مدیریت است.");
       const found=await retrieveRecall(env,chatId,arg,{includeRecent:true,timeout_ms:4500});
       const hits=found.ranked.slice(0,8);
       return send(env,chatId,hits.length?"🧠 "+(found.semantic?"جست‌وجوی معنایی و متنی":"جست‌وجوی متنی")+"\n"+hits.map(x=>"• "+(x.kind==="memory"?"حافظه #"+x.id:"گفتگو · "+new Date(x.created_at).toISOString().slice(0,10))+"\n"+x.content.slice(0,500)).join("\n\n"):"مورد مرتبطی پیدا نشد.");
@@ -2927,7 +2931,7 @@ async function go(view,{scroll=true}={}){
       "<section><div class='section-head'><h2>وضعیت قابلیت‌ها</h2>"+button("backup","بکاپ فوری")+"</div><div class='feature-list'>"+Object.entries(r.features||{}).filter(([k])=>!["نقش‌های کمکی DeepSeek","حافظه مستقل تیم تخصصی","پیشنهاد تغییر کد با تأیید PR","اتوماسیون زمان‌بندی‌شده"].includes(k)).map(([k,v])=>"<div class='feature'><span>"+esc(k)+"</span><span class='feature-state "+(v?"good":"")+"'>"+(v?"فعال":"آماده نیست")+"</span></div>").join("")+"</div></section>";
     }else if(view==="memory"){
       const results=await Promise.all([api("memories?q="+encodeURIComponent(memoryQuery)),api("memory/stats"),memoryQuery?api("memory/search?q="+encodeURIComponent(memoryQuery)):Promise.resolve(null)]);r=results[0];const stats=results[1],search=results[2];
-      html="<section><div class='section-head'><h2>حافظه هوشمند</h2>"+badge("آماده","good")+"</div><div class='stats'>"+stat("حافظه پایدار",stats.facts)+stat("پیام اخیر",stats.messages)+stat("گزیده آرشیوی",stats.archives)+stat("نمایه‌شده",stats.indexed)+"</div>"+field("جست‌وجوی هوشمند","memory-search","مثلاً پروژه‌ای که هفته قبل درباره‌اش صحبت کردیم","text",memoryQuery)+"<div class='actions'>"+button("search-memory","جست‌وجوی مرتبط","primary")+(memoryQuery?button("clear-memory-search","نمایش همه"):"")+"</div>"+(search?"<p class='muted'>"+(search.semantic?"جست‌وجوی معنایی + متنی":"جست‌وجوی متنی")+"</p>"+listContent(search.items,x=>"<div class='item'><div class='item-heading'>"+badge(x.kind==="memory"?"حافظه #"+x.id:x.kind==="archive"?"گزیده آرشیوی":"گفتگوی قبلی",x.kind==="memory"?"active":"")+(x.created_at?"<small>"+esc(new Date(x.created_at).toLocaleDateString("fa-IR"))+"</small>":"")+"</div><p>"+esc(x.content)+"</p>"+(x.kind==="archive"?"<div class='actions'>"+button("delete-archive","حذف گزیده","danger",x.id)+"</div>":"")+"</div>","مورد مرتبطی پیدا نشد."):"<p class='muted'>حافظه‌های مرتبط و گفتگوهای قبلی بدون نیاز به تطابق دقیق کلمات پیدا می‌شوند.</p>")+"</section><section><h2>افزودن حافظه</h2>"+area("محتوا","new-memory","","متن یا نکته‌ای که ربات به خاطر بسپارد")+field("دسته‌بندی","new-memory-category","پروژه، ترجیح، کار")+"<div class='actions'>"+button("add-memory","افزودن حافظه","primary")+"</div></section><section><h2>حافظه‌های ثبت‌شده</h2>"+listContent(r.items,x=>"<div class='item'><label class='field'>محتوا<textarea class='mem-content'>"+esc(x.content)+"</textarea></label><label class='field'>دسته‌بندی<input class='mem-category' value='"+esc(x.category||"general")+"'></label><div class='actions'>"+button("edit-memory","ذخیره ویرایش","primary",x.id)+button("delete-memory","حذف","danger",x.id)+"</div></div>","حافظه‌ای پیدا نشد.")+"</section>";
+      html="<section><div class='section-head'><h2>حافظه هوشمند</h2>"+badge(stats.semanticEnabled?"معنایی فعال":"جست‌وجوی محلی",stats.semanticEnabled?"good":"")+"</div><div class='stats'>"+stat("حافظه پایدار",stats.facts)+stat("پیام اخیر",stats.messages)+stat("گزیده آرشیوی",stats.archives)+stat("نمایه‌شده",stats.indexed)+"</div><div class='actions'>"+button("toggle-semantic",stats.semanticEnabled?"غیرفعال‌سازی معنایی":"فعال‌سازی معنایی","",stats.semanticEnabled?"off":"on")+"</div><p class='muted'>"+(stats.semanticEnabled?"نمایه‌سازی با Workers AI؛ غیرفعال کردن، بردارهای ذخیره‌شده را پاک می‌کند.":"برای یافتن موارد بر اساس مفهوم، می‌توانی پردازش معنایی در Workers AI را فعال کنی.")+"</p>"+field("جست‌وجوی هوشمند","memory-search","مثلاً پروژه‌ای که هفته قبل درباره‌اش صحبت کردیم","text",memoryQuery)+"<div class='actions'>"+button("search-memory","جست‌وجوی مرتبط","primary")+(memoryQuery?button("clear-memory-search","نمایش همه"):"")+"</div>"+(search?"<p class='muted'>"+(search.semantic?"جست‌وجوی معنایی + متنی":"جست‌وجوی متنی")+"</p>"+listContent(search.items,x=>"<div class='item'><div class='item-heading'>"+badge(x.kind==="memory"?"حافظه #"+x.id:x.kind==="archive"?"گزیده آرشیوی":"گفتگوی قبلی",x.kind==="memory"?"active":"")+(x.created_at?"<small>"+esc(new Date(x.created_at).toLocaleDateString("fa-IR"))+"</small>":"")+"</div><p>"+esc(x.content)+"</p>"+(x.kind==="archive"?"<div class='actions'>"+button("delete-archive","حذف گزیده","danger",x.id)+"</div>":"")+"</div>","مورد مرتبطی پیدا نشد."):"<p class='muted'>حافظه‌ها و گفتگوهای قبلی را جست‌وجو کن.</p>")+"</section><section><h2>افزودن حافظه</h2>"+area("محتوا","new-memory","","متن یا نکته‌ای که ربات به خاطر بسپارد")+field("دسته‌بندی","new-memory-category","پروژه، ترجیح، کار")+"<div class='actions'>"+button("add-memory","افزودن حافظه","primary")+"</div></section><section><h2>حافظه‌های ثبت‌شده</h2>"+listContent(r.items,x=>"<div class='item'><label class='field'>محتوا<textarea class='mem-content'>"+esc(x.content)+"</textarea></label><label class='field'>دسته‌بندی<input class='mem-category' value='"+esc(x.category||"general")+"'></label><div class='actions'>"+button("edit-memory","ذخیره ویرایش","primary",x.id)+button("delete-memory","حذف","danger",x.id)+"</div></div>","حافظه‌ای پیدا نشد.")+"</section>";
     }else if(view==="skills"){
       r=await api("skills");
       html="<section><h2>مهارت جدید</h2>"+field("نام","skill-name","نام مهارت")+area("دستورالعمل","skill-instructions","","نحوه انجام مهارت")+"<div class='actions'>"+button("add-skill","ذخیره مهارت","primary")+"</div></section><section><h2>مهارت‌های موجود</h2>"+listContent(r.items,x=>"<div class='item'><div class='item-heading'><h3>"+esc(x.name)+"</h3>"+badge(x.enabled?"فعال":"غیرفعال",x.enabled?"good":"warn")+"</div><p>"+esc(x.instructions)+"</p><div class='actions'>"+button("toggle-skill",x.enabled?"غیرفعال‌سازی":"فعال‌سازی","",encodeURIComponent(x.name))+button("delete-skill","حذف","danger",encodeURIComponent(x.name))+"</div></div>","مهارتی ثبت نشده است.")+"</section>";
@@ -2971,6 +2975,7 @@ async function act(action,btn){
     else if(action==="add-memory"){await api("memories","POST",{content:$("new-memory").value,category:$("new-memory-category").value});await reload("memory");done("حافظه افزوده شد")}
     else if(action==="search-memory"){memoryQuery=$("memory-search").value;await go("memory",{scroll:false})}
     else if(action==="clear-memory-search"){memoryQuery="";await go("memory",{scroll:false})}
+    else if(action==="toggle-semantic"){const enabled=id==="on";if(!confirm(enabled?"اجازه می‌دهی گزیده‌های پاک‌سازی‌شدهٔ گفتگوهای قبلی، ورودی جست‌وجو و حافظه‌ها برای نمایه‌سازی به BGE-M3 در Workers AI همین حساب Cloudflare ارسال شوند؟ این کار از سهمیه AI استفاده می‌کند.":"نمایه‌سازی معنایی متوقف و بردارهای ذخیره‌شده حذف شوند؟ حافظه‌ها و گفتگوهای اصلی باقی می‌مانند."))return;await api("memory/semantic","POST",{enabled,confirm:true});await reload("memory");done(enabled?"نمایه‌سازی معنایی فعال شد":"نمایه معنایی پاک شد")}
     else if(action==="delete-archive"){if(!confirm("این گزیده آرشیوی حذف شود؟"))return;await api("memory/archive/"+id,"DELETE");await reload("memory");done("گزیده حذف شد")}
     else if(action==="save-voice"){const azureKey=$("voice-azure-key").value,elevenKey=$("voice-eleven-key").value;await api("voice","POST",{provider:$("voice-provider").value,language:$("voice-language").value,enabled:$("voice-enabled").checked,azureRegion:$("voice-region").value.trim(),azureVoice:$("voice-azure-name").value,elevenVoice:$("voice-eleven-name").value.trim(),...(azureKey?{azureKey}:{}),...(elevenKey?{elevenKey}:{})});await reload("settings");done("تنظیمات صوت ذخیره شد")}
     else if(action==="clear-voice-key"){if(!confirm("کلید رمزنگاری‌شده حذف شود؟"))return;await api("voice","POST",id==="azure"?{clearAzureKey:true}:{clearElevenKey:true});await reload("settings");done("کلید حذف شد")}
@@ -3306,6 +3311,13 @@ const row=await env.DB.prepare("SELECT id FROM planner_events WHERE id=? AND sta
 await env.DB.batch([env.DB.prepare("UPDATE planner_events SET status=?,updated_at=? WHERE id=?").bind(status,Date.now(),plannerMatch[1]),env.DB.prepare("INSERT INTO planner_logs(event_id,outcome,reason,created_at) VALUES(?,?,?,?)").bind(plannerMatch[1],status,reason,Date.now())]);const replacement=status==="skipped"?await replanMissedGoalSession(env,plannerMatch[1]):null;return dashJSON({ok:true,replacement})
 }
 if(m==="GET"&&p==="memory/stats")return dashJSON(await recallStats(env,String(u.id)));
+if(m==="POST"&&p==="memory/semantic"){
+  if(typeof b.enabled!=="boolean"||(b.enabled&&b.confirm!==true))return bad("برای فعال‌سازی معنایی تأیید صریح لازم است");
+  const update=env.DB.prepare("INSERT INTO settings(key,value) VALUES('semantic_memory_consent',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(b.enabled?"1":"0");
+  if(b.enabled)await update.run();
+  else await env.DB.batch([update,env.DB.prepare("DELETE FROM memory_vectors")]);
+  return dashJSON({ok:true,...await recallStats(env,String(u.id))});
+}
 if(m==="GET"&&p==="memory/search"){
   const query=String(url.searchParams.get("q")||"").trim().slice(0,300);
   if(!query)return dashJSON({items:[],semantic:false});
