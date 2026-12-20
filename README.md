@@ -34,7 +34,7 @@
 ## نحوه‌ی کار
 
 ```
-تلگرام ──webhook──▶ Cloudflare Worker ──▶ KayaAI (DeepSeek V4 Flash) ──▶ Workers AI / Gemini fallback
+تلگرام ──webhook──▶ Cloudflare Worker ──▶ KayaAI (DeepSeek V4 Flash) ──▶ Workers AI / Groq fallback
                          │
                          ├──▶ D1  (حافظه، اسکیل‌ها، تاریخچه، توکن‌های رمزنگاری‌شده، لاگ کارها)
                          ├──▶ ابزارها (جستجوی وب، خواندن صفحه، API سرویس‌ها، دیپلوی Worker)
@@ -72,7 +72,7 @@
 
 مدل اصلی متن، **DeepSeek V4 Flash از KayaAI** است. کلید آن باید در Secret با نام `KAYA_API_KEY` باشد؛ آدرس و شناسه مدل با `KAYA_API_URL` و `KAYA_MODEL` تنظیم می‌شوند.
 
-Workers AI با Binding به نام `AI` و Gemini با Secret به نام `AI_API_KEY` مسیرهای پشتیبان هستند. اگر هر دو را فعال نگه داری، ربات هنگام خطای سرویس اصلی می‌تواند به مسیرهای پشتیبان برود.
+Workers AI با Binding به نام `AI` و Groq با Secret به نام `GROQ_API_KEY` مسیرهای پشتیبان هستند. مدل ثابت Groq، `qwen/qwen3.8-27b`، متن و تصویر را از طریق endpoint رسمی `https://api.groq.com/openai/v1/chat/completions` می‌پذیرد. کلید Groq را می‌توان از صفحهٔ Models داشبورد امن به‌صورت رمزنگاری‌شده یا به‌عنوان Secret ورکر ثبت کرد؛ کلید قدیمی Gemini قابل استفاده برای Groq نیست. اگر هر دو را فعال نگه داری، ربات هنگام خطای سرویس اصلی می‌تواند به مسیرهای پشتیبان برود.
 
 ### ۳) ساخت دیتابیس D1
 
@@ -183,14 +183,12 @@ head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40
 | نام | نوع | مقدار | توضیح |
 |---|---|---|---|
 | `TIMEZONE` | Text | مثلاً `Europe/Berlin` یا `Asia/Tehran` | تاریخ و ساعت درست (میلادی و شمسی) برای ربات. پیش‌فرض: UTC |
-| `AI_API_KEY` | Secret | کلید Gemini AI Studio | مسیر پشتیبان؛ اختیاری |
-| `AI_API_URL` | Text | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` | endpoint پشتیبان Gemini |
-| `AI_MODEL` | Text | `gemini-3.5-flash` | مدل پشتیبان Gemini |
+| `GROQ_API_KEY` | Secret | کلید Groq Cloud | مسیر پشتیبان؛ اختیاری |
 | `TAVILY_API_KEY` | Secret | کلید Tavily | جستجوی وب با سهمیه‌ی بیشتر. بدون آن هم جستجو کار می‌کند ولی محدودتر |
 | `EXEC_URL` | Secret | آدرس سرویس Executor در Railway | اجرای کد در محیط جداگانه؛ تا وقتی تنظیم نشود ابزار اجرا غیرفعال است |
 | `EXEC_TOKEN` | Secret | توکن مشترک Executor | باید همان توکنی باشد که در سرویس Render تنظیم شده؛ هر اجرا قبل از اجرا تأیید می‌گیرد |
 | `AI_VISION` | Text | `1` | فعال‌کردن مسیر تحلیل تصویر؛ درخواست تصویر از مسیر بینایی موجود استفاده می‌کند و DeepSeek متنی را دور می‌زند |
-| `AI_REASONING_EFFORT` | Text | `low` | سطح reasoning مدل Workers AI و پشتیبان |
+| `AI_REASONING_EFFORT` | Text | `low` | سطح reasoning مدل Workers AI |
 | `AI_FALLBACK_URL` | Text | آدرس endpoint یک سرویس دوم | اگر سرویس اصلی خطا داد (مثلاً سهمیه تمام شد)، خودکار سراغ این می‌رود و ۳ دقیقه مستقیم از همین استفاده می‌کند. **هر سه متغیر `AI_FALLBACK_*` باید تنظیم باشند، وگرنه پشتیبان بی‌صدا غیرفعال است**؛ با `/model` وضعیتش را ببین. پاسخ‌های پشتیبان با علامت ↩️ مشخص می‌شوند |
 | `AI_FALLBACK_MODEL` | Text | نام مدل سرویس دوم | |
 | `AI_FALLBACK_KEY` | Secret | کلید سرویس دوم | |
@@ -208,7 +206,7 @@ head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40
 | نقش | مقدار |
 |---|---|
 | مدل اصلی متن | KayaAI: `deepseek/deepseek-v4-flash` |
-| پشتیبان‌ها | Workers AI و Gemini (در صورت تنظیم) |
+| پشتیبان‌ها | Workers AI و Groq (در صورت تنظیم) |
 
 DeepSeek مدل اصلی باقی می‌ماند؛ مسیرهای پشتیبان برای زمان خطا یا محدودیت سرویس حفظ شده‌اند. درخواست‌های تصویری از مسیر بینایی عبور می‌کنند.
 
@@ -222,8 +220,6 @@ compatibility_date = "2025-01-01"
 [vars]
 KAYA_API_URL = "https://kayaai.ir/api/chat/completions"
 KAYA_MODEL = "deepseek/deepseek-v4-flash"
-AI_API_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-AI_MODEL = "gemini-3.5-flash"
 OWNER_ID = "123456789"
 TIMEZONE = "Europe/Berlin"
 SELF_WORKER_NAME = "ai-agent"
@@ -245,7 +241,7 @@ crons = ["0 2 * * *"]
 
 ```bash
 npx wrangler secret put TELEGRAM_TOKEN
-npx wrangler secret put AI_API_KEY
+npx wrangler secret put GROQ_API_KEY
 npx wrangler secret put WEBHOOK_SECRET
 npx wrangler secret put VAULT_KEY
 npx wrangler secret put GITHUB_TOKEN      # اختیاری
@@ -431,7 +427,7 @@ npx wrangler secret put TAVILY_API_KEY    # اختیاری
 | ربات جواب نمی‌دهد | وب‌هوک ست نشده، `WEBHOOK_SECRET` یکی نیست یا `OWNER_ID` اشتباه است | `getWebhookInfo` را ببین و مقدارها را چک کن |
 | بعد از تغییر متغیر اثری نیست | Deploy نزده‌ای | Deploy بزن |
 | «OWNER_ID تنظیم نشده» | متغیر هنوز اضافه نشده | مرحله‌ی ۸ |
-| `⚠️ AI_ERROR HTTP 401/403` | کلید یا دسترسی مدل اشتباه است | `AI_API_KEY` را چک کن |
+| `⚠️ AI_ERROR HTTP 401/403` | کلید یا دسترسی مدل اشتباه است | `GROQ_API_KEY` را چک کن |
 | `⚠️ AI_ERROR HTTP 429` | سقف درخواست یا سهمیه‌ی رایگان تمام شده | نوار سهمیه‌ی داشبورد را ببین یا مدل/سرویس را عوض کن |
 | `⚠️ AI_ERROR ... (پاسخ خالی)` | مدل جواب خالی داد (یا مدل رایگان فعال نشده) | مدل رایگان را در داشبورد فعال کن یا مدل دیگر بگذار |
 | چیزی ذخیره نمی‌شود | مدل بخش یادگیری را ننوشته یا JSON خراب داده | `/debug` را ببین؛ مدل قوی‌تر بگذار؛ یا از `/learn` استفاده کن |
@@ -448,7 +444,7 @@ npx wrangler secret put TAVILY_API_KEY    # اختیاری
 
 ## محدودیت‌ها
 
-- ورودی: **متن**، (با `AI_VISION=1` و یک مدل بینا مثل Gemini) **تصویر/اسکرین‌شات**، و **فایل**: متن/کد (txt, md, csv, json, log, py, js, html, ...)، `docx`، `pptx`، `xlsx`. حداکثر ۸ مگابایت. ۲۰ هزار کاراکتر اول مستقیم به مدل می‌رسد و بقیه را مدل با ابزار `read_file` تکه‌تکه (یا با جستجوی عبارت) می‌خواند
+- ورودی: **متن**، (با `AI_VISION=1` و یک مدل بینا مثل Groq) **تصویر/اسکرین‌شات**، و **فایل**: متن/کد (txt, md, csv, json, log, py, js, html, ...)، `docx`، `pptx`، `xlsx`. حداکثر ۸ مگابایت. ۲۰ هزار کاراکتر اول مستقیم به مدل می‌رسد و بقیه را مدل با ابزار `read_file` تکه‌تکه (یا با جستجوی عبارت) می‌خواند
 - **PDF، صدا و ویدیو** پشتیبانی نمی‌شوند (برای PDF متن را کپی کن یا صفحه‌ها را اسکرین‌شات بفرست)
 - فرمول‌های xlsx فقط اگر مقدار ذخیره‌شده داشته باشند خوانده می‌شوند و فقط ۳ شیت اول و ۳۰۰ ردیف اول
 - «یادگیری» از طریق حافظه و اسکیل‌های متنی است؛ وزن‌های مدل تغییر نمی‌کند
