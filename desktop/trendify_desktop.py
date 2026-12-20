@@ -1,4 +1,4 @@
-"""Trendify Desktop 1.1: visible, read-only Windows companion for the owner's bot."""
+"""Trendify Desktop 1.2: visible, read-only Windows companion for the owner's bot."""
 from __future__ import annotations
 
 import argparse
@@ -8,12 +8,14 @@ import getpass
 import hashlib
 import json
 import os
+import queue
 import re
 import secrets
 import shutil
 import stat
 import sys
 import time
+import threading
 import unicodedata
 import urllib.error
 import urllib.request
@@ -41,20 +43,20 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 OPENER = urllib.request.build_opener(NoRedirect())
 
-def request(token: str, endpoint: str, body=None, *, binary=False):
+def request(token: str, endpoint: str, body=None, *, binary=False, timeout=45):
     if not HEX.fullmatch(token):
         raise ValueError("Invalid pairing token")
     # Only the built-in HTTPS origin and fixed protocol paths; never follow redirects.
-    if endpoint != "poll" and not re.fullmatch(r"(result|upload|fail)/[0-9a-f-]{36}", endpoint):
+    if endpoint not in {"poll","verify"} and not re.fullmatch(r"(result|upload|fail)/[0-9a-f-]{36}", endpoint):
         raise ValueError("Invalid API route")
     data = body if binary else json.dumps(body if body is not None else {}, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(BASE + endpoint, data=data, method="POST", headers={
         "Authorization": "Bearer " + token,
         "Content-Type": "application/octet-stream" if binary else "application/json",
-        "User-Agent": "TrendifyDesktop/1.1",
+        "User-Agent": "TrendifyDesktop/1.2",
     })
     try:
-        with OPENER.open(req, timeout=45) as response:
+        with OPENER.open(req, timeout=timeout) as response:
             raw = response.read(32_769)
             if len(raw) > 32_768:
                 raise BridgeError()
@@ -266,37 +268,82 @@ def select_root(value: str) -> Path:
         default.mkdir(exist_ok=True)
     return root_check(path)
 
+def setup_inputs(token_text, folder_text, allowed):
+    token = clean_token(token_text)
+    if not allowed:
+        raise ValueError("Check 'I authorize read-only access to this folder'.")
+    try:
+        root = select_root(folder_text)
+    except ValueError as exc:
+        raise ValueError(str(exc) + " Click Use default folder to continue.") from None
+    except OSError:
+        raise ValueError("Folder is missing or cannot be opened. Click Use default folder.") from None
+    return token, root
+
+def connection_error(exc):
+    code = exc.status
+    if code == 401:
+        return "Invalid or revoked token. Create a new token in the Telegram Mini App and paste it."
+    if code == 404:
+        return "The server does not support connection verification yet. Update the Worker."
+    if code == 403:
+        return "Connection blocked (HTTP 403). Check the internet connection on this computer."
+    if code == 0:
+        return "Cannot reach Trendify (network, HTTPS, or timeout). Check this computer's internet and try again."
+    return f"Trendify server returned HTTP {code}. Try again later."
+
+def verify_device(token):
+    try:
+        response = request(token, "verify", timeout=12)
+    except BridgeError as exc:
+        raise ValueError(connection_error(exc)) from None
+    if response.get("ok") is not True or not isinstance(response.get("name"), str):
+        raise ValueError("Server returned an unexpected verification response.")
+    return response["name"]
+
+def save_config(token, root):
+    cfg = config_path()
+    cfg.parent.mkdir(exist_ok=True)
+    protected = base64.b64encode(dpapi(token.encode("ascii"))).decode("ascii")
+    tmp = cfg.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"root": str(root), "token_dpapi": protected}, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, cfg)
+
 def setup_gui():
-    """Use an ordinary Windows text field rather than getpass/CMD for pasting."""
+    """Validate input, verify the server without claiming a job, and report each failure clearly."""
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
     window = tk.Tk()
-    window.title("Trendify Desktop 1.1 – Connect device")
-    window.resizable(True, False)
-    window.minsize(525, 320)
+    window.title("Trendify Desktop 1.2 - Connect device")
+    window.resizable(True, True)
+    window.minsize(560, 390)
     result = []
     frame = ttk.Frame(window, padding=18)
     frame.pack(fill="both", expand=True)
     frame.columnconfigure(0, weight=1)
     ttk.Label(frame, text="Connect your computer", font=("Segoe UI", 16, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
-    ttk.Label(frame, text="1. Telegram > /dashboard > Services > Devices > Create token.").grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 8))
+    ttk.Label(frame, text="1. Copy the token from Telegram /dashboard > Services > Devices.").grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 8))
     ttk.Label(frame, text="Device token (64 characters)").grid(row=2, column=0, columnspan=2, sticky="w")
     token_var = tk.StringVar()
     token_field = ttk.Entry(frame, textvariable=token_var, show="*")
     token_field.grid(row=3, column=0, sticky="ew", pady=5)
+    status = tk.StringVar(value="Paste the token and confirm folder access.")
+    def show_error(message):
+        status.set(message)
+        messagebox.showerror("Connection not started", message, parent=window)
     def paste_token():
         try:
-            # No clipboard access until the user explicitly clicks Paste.
             token_var.set(window.clipboard_get().strip())
             token_field.icursor("end")
             token_field.focus_set()
-            status.set("Token pasted. " + str(len(token_var.get())) + " characters.")
+            status.set("Token pasted. " + str(len(token_var.get())) + " of 64 characters.")
         except tk.TclError:
-            status.set("Clipboard is empty. Copy the token from Telegram first.")
-    ttk.Button(frame, text="Paste token", command=paste_token).grid(row=3, column=1, padx=(8,0))
+            show_error("Clipboard is empty. Copy the token from Telegram first.")
+    paste_button = ttk.Button(frame, text="Paste token", command=paste_token)
+    paste_button.grid(row=3, column=1, padx=(8,0))
     visible = tk.BooleanVar(value=False)
     ttk.Checkbutton(frame, text="Show token", variable=visible, command=lambda: token_field.configure(show="" if visible.get() else "*")).grid(row=4, column=0, sticky="w")
-    ttk.Label(frame, text="2. Choose the one folder that Trendify may read.").grid(row=5, column=0, columnspan=2, sticky="w", pady=(12,3))
+    ttk.Label(frame, text="2. Choose a specific folder (whole drives are not allowed).").grid(row=5, column=0, columnspan=2, sticky="w", pady=(12,3))
     folder = tk.StringVar(value=str(Path.home() / "TrendifyShare"))
     folder_field = ttk.Entry(frame, textvariable=folder)
     folder_field.grid(row=6, column=0, sticky="ew", pady=5)
@@ -304,34 +351,69 @@ def setup_gui():
         selected = filedialog.askdirectory(parent=window, initialdir=str(Path.home()), mustexist=True)
         if selected:
             folder.set(selected)
-    ttk.Button(frame, text="Browse", command=browse).grid(row=6, column=1, padx=(8,0))
+    browse_button=ttk.Button(frame, text="Browse", command=browse)
+    browse_button.grid(row=6, column=1, padx=(8,0))
+    default_button=ttk.Button(frame, text="Use default folder", command=lambda: folder.set(str(Path.home() / "TrendifyShare")))
+    default_button.grid(row=7, column=0, sticky="w", pady=(0,5))
     allowed = tk.BooleanVar(value=False)
-    ttk.Checkbutton(frame, text="I authorize read-only access to this folder.", variable=allowed).grid(row=7, column=0, columnspan=2, sticky="w", pady=(7,4))
-    status = tk.StringVar(value="Paste the token and choose a folder. The token is hidden by default.")
-    ttk.Label(frame, textvariable=status, wraplength=490).grid(row=8, column=0, columnspan=2, sticky="w", pady=(8,10))
-    def connect():
+    permit=ttk.Checkbutton(frame, text="I authorize read-only access to this folder.", variable=allowed)
+    permit.grid(row=8, column=0, columnspan=2, sticky="w", pady=(7,4))
+    ttk.Label(frame, textvariable=status, wraplength=510).grid(row=9, column=0, columnspan=2, sticky="w", pady=(8,10))
+    messages = queue.Queue()
+    checking = False
+    def set_busy(busy):
+        nonlocal checking
+        checking = busy
+        for widget in (token_field, paste_button, folder_field, browse_button, default_button, permit, connect_button):
+            widget.configure(state="disabled" if busy else "normal")
+        connect_button.configure(text="Checking connection..." if busy else "Connect")
+    def finish(token, root):
         try:
-            token = clean_token(token_var.get())
-        except ValueError as exc:
-            status.set(str(exc))
-            token_field.focus_set()
+            outcome, value = messages.get_nowait()
+        except queue.Empty:
+            window.after(100, lambda: finish(token, root))
             return
-        if not allowed.get():
-            status.set("Please confirm read-only access to the selected folder.")
+        set_busy(False)
+        if outcome == "error":
+            show_error(value)
             return
         try:
-            root = select_root(folder.get())
-        except (OSError, ValueError) as exc:
-            status.set("Folder could not be used. Choose TrendifyShare or another specific local folder.")
+            save_config(token, root)
+        except (OSError, ValueError, KeyError):
+            show_error("Token verified, but Windows could not save the encrypted configuration. Check permissions in your user profile.")
             return
         result.append((token, root))
         token_var.set("")
+        status.set("Token verified and settings saved.")
+        messagebox.showinfo("Connection verified", "Device "+value+" verified. Trendify will now start. Keep its console open and send /pc_status in Telegram.", parent=window)
         window.destroy()
+    def connect():
+        if checking:
+            return
+        try:
+            token, root = setup_inputs(token_var.get(), folder.get(), allowed.get())
+        except ValueError as exc:
+            show_error(str(exc))
+            return
+        status.set("Checking the token with Trendify over HTTPS. Please wait...")
+        set_busy(True)
+        def check():
+            try:
+                messages.put(("ok", verify_device(token)))
+            except ValueError as exc:
+                messages.put(("error", str(exc)))
+            except Exception:
+                messages.put(("error", "Unexpected connection failure. Check internet and try again."))
+        threading.Thread(target=check, daemon=True).start()
+        window.after(100, lambda: finish(token, root))
     def cancel():
+        # The background check is authentication only; cancel never saves configuration.
         token_var.set("")
         window.destroy()
-    ttk.Button(frame, text="Connect", command=connect).grid(row=9, column=0, sticky="e")
-    ttk.Button(frame, text="Cancel", command=cancel).grid(row=9, column=1, padx=(8,0))
+    connect_button=ttk.Button(frame, text="Connect", command=connect)
+    connect_button.grid(row=10, column=0, sticky="e")
+    ttk.Button(frame, text="Cancel", command=cancel).grid(row=10, column=1, padx=(8,0))
+    window.bind("<Return>", lambda _event: connect())
     window.protocol("WM_DELETE_WINDOW", cancel)
     window.after(100, token_field.focus_set)
     window.mainloop()
@@ -357,27 +439,20 @@ def setup_console():
     return token, root
 
 def setup(force_console=False):
-    if force_console:
-        token, root = setup_console()
-    else:
+    if not force_console:
         try:
             import tkinter as tk
         except ImportError:
             print("Graphical setup is unavailable (Tkinter missing). Using console setup.")
-            token, root = setup_console()
         else:
             try:
-                token, root = setup_gui()
+                return setup_gui()
             except tk.TclError:
                 print("Graphical setup could not open. Using console setup.")
-                token, root = setup_console()
-    cfg = config_path()
-    cfg.parent.mkdir(exist_ok=True)
-    # Save only DPAPI-protected credential; the first poll authenticates it.
-    protected = base64.b64encode(dpapi(token.encode("ascii"))).decode("ascii")
-    tmp = cfg.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"root": str(root), "token_dpapi": protected}, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, cfg)
+    token, root = setup_console()
+    print("Checking the token with Trendify...", flush=True)
+    print("Verified device:", verify_device(token))
+    save_config(token, root)
     return token, root
 
 def load_config():
@@ -471,7 +546,7 @@ def run(token, root):
                 print("Device token revoked or invalid. Run Setup again.")
                 return 1
             connected = False
-            print("Connection interrupted. Checking again shortly.", flush=True)
+            print("Connection interrupted: "+connection_error(exc)+" Retrying shortly.", flush=True)
         time.sleep(POLL_SECONDS)
 
 def main():

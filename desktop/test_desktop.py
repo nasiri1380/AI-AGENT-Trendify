@@ -3,7 +3,8 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from trendify_desktop import search, approved_file, read_file, root_check, dpapi, Metrics, clean_token, LIMIT
+from unittest.mock import patch
+from trendify_desktop import search, approved_file, read_file, root_check, dpapi, Metrics, clean_token, setup_inputs, verify_device, BridgeError, LIMIT
 
 class DesktopTests(unittest.TestCase):
     def setUp(self):
@@ -62,6 +63,31 @@ class DesktopTests(unittest.TestCase):
         for bad in ("", token[:-1], token+"a", token[:32]+" "+token[32:], "z"*64):
             with self.assertRaises(ValueError):
                 clean_token(bad)
+
+    def test_connect_validates_consent_folder_and_token(self):
+        token = "a"*64
+        with self.assertRaisesRegex(ValueError, "authorize"):
+            setup_inputs(token, str(self.root), False)
+        with self.assertRaisesRegex(ValueError, "64 hexadecimal"):
+            setup_inputs("bad", str(self.root), True)
+        with self.assertRaisesRegex(ValueError, "Use default folder"):
+            setup_inputs(token, str(self.root.anchor), True)
+        with self.assertRaisesRegex(ValueError, "missing"):
+            setup_inputs(token, str(self.root / "missing"), True)
+        self.assertEqual(setup_inputs(token, str(self.root), True), (token,self.root))
+
+    def test_verify_reports_invalid_token_network_and_success(self):
+        token = "a"*64
+        with patch("trendify_desktop.request", return_value={"ok":True,"name":"office"}) as mock:
+            self.assertEqual(verify_device(token),"office")
+            mock.assert_called_once_with(token, "verify", timeout=12)
+        for code, reason in [(401,"revoked"),(0,"Cannot reach"),(404,"does not support"),(503,"HTTP 503")]:
+            with patch("trendify_desktop.request", side_effect=BridgeError(code)):
+                with self.assertRaisesRegex(ValueError, reason):
+                    verify_device(token)
+        with patch("trendify_desktop.request", return_value={"ok":False}):
+            with self.assertRaisesRegex(ValueError,"unexpected"):
+                verify_device(token)
 
     @unittest.skipUnless(os.name=="nt", "Windows DPAPI and metrics")
     def test_windows_native_services(self):
