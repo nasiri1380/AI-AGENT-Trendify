@@ -34,7 +34,7 @@
 ## نحوه‌ی کار
 
 ```
-تلگرام ──webhook──▶ Cloudflare Worker ──▶ KayaAI (DeepSeek V4 Flash) ──▶ Workers AI / Groq fallback
+تلگرام ──webhook──▶ Cloudflare Worker ──▶ KayaAI (DeepSeek V4 Flash) ──▶ Workers AI / Groq / Bynara fallback
                          │
                          ├──▶ D1  (حافظه، اسکیل‌ها، تاریخچه، توکن‌های رمزنگاری‌شده، لاگ کارها)
                          ├──▶ ابزارها (جستجوی وب، خواندن صفحه، API سرویس‌ها، دیپلوی Worker)
@@ -72,7 +72,9 @@
 
 مدل اصلی متن، **DeepSeek V4 Flash از KayaAI** است. کلید آن باید در Secret با نام `KAYA_API_KEY` باشد؛ آدرس و شناسه مدل با `KAYA_API_URL` و `KAYA_MODEL` تنظیم می‌شوند.
 
-Workers AI با Binding به نام `AI` و Groq با Secret به نام `GROQ_API_KEY` مسیرهای پشتیبان هستند. مدل ثابت Groq، `qwen/qwen3.8-27b`، متن و تصویر را از طریق endpoint رسمی `https://api.groq.com/openai/v1/chat/completions` می‌پذیرد. کلید Groq را می‌توان از صفحهٔ Models داشبورد امن به‌صورت رمزنگاری‌شده یا به‌عنوان Secret ورکر ثبت کرد؛ کلید قدیمی Gemini قابل استفاده برای Groq نیست. اگر هر دو را فعال نگه داری، ربات هنگام خطای سرویس اصلی می‌تواند به مسیرهای پشتیبان برود.
+Workers AI با Binding به نام `AI` و Groq با Secret به نام `GROQ_API_KEY` مسیرهای پشتیبان هستند. مدل ثابت Groq، `qwen/qwen3.8-27b`، متن و تصویر را از طریق endpoint رسمی `https://api.groq.com/openai/v1/chat/completions` می‌پذیرد. کلید Groq را می‌توان از صفحهٔ Models داشبورد امن به‌صورت رمزنگاری‌شده یا به‌عنوان Secret ورکر ثبت کرد؛ کلید قدیمی Gemini قابل استفاده برای Groq نیست. 
+
+پشتیبان سوم (مسیر چهارم)، **Bynara / NaraRouter** با مدل ثابت `glm-5.3-flash-free` است. کلید API را در [NaraRouter](https://router.bynara.id/models) ایجاد کن و در صفحهٔ Models داشبورد امن، در کارت Bynara وارد و ذخیره کن یا به‌عنوان Secret ورکر با نام `BYNARA_API_KEY` ثبت کن. آدرس ثابت `https://router.bynara.id/v1/chat/completions` است. این مسیر فقط برای متن، پس از سه مسیر قبلی و در محدودهٔ زمان کل درخواست استفاده می‌شود؛ مدل رایگان ممکن است محدودیت یا تغییر دسترسی داشته باشد. فرمان `/model test` هر چهار مسیر را مستقل آزمایش می‌کند. کلیدها در بکاپ GitHub ذخیره نمی‌شوند.
 
 ### ۳) ساخت دیتابیس D1
 
@@ -184,6 +186,7 @@ head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40
 |---|---|---|---|
 | `TIMEZONE` | Text | مثلاً `Europe/Berlin` یا `Asia/Tehran` | تاریخ و ساعت درست (میلادی و شمسی) برای ربات. پیش‌فرض: UTC |
 | `GROQ_API_KEY` | Secret | کلید Groq Cloud | مسیر پشتیبان؛ اختیاری |
+| `BYNARA_API_KEY` | Secret | کلید NaraRouter | پشتیبان سوم متنی؛ اختیاری |
 | `TAVILY_API_KEY` | Secret | کلید Tavily | جستجوی وب با سهمیه‌ی بیشتر. بدون آن هم جستجو کار می‌کند ولی محدودتر |
 | `EXEC_URL` | Secret | آدرس سرویس Executor در Railway | اجرای کد در محیط جداگانه؛ تا وقتی تنظیم نشود ابزار اجرا غیرفعال است |
 | `EXEC_TOKEN` | Secret | توکن مشترک Executor | باید همان توکنی باشد که در سرویس Render تنظیم شده؛ هر اجرا قبل از اجرا تأیید می‌گیرد |
@@ -206,7 +209,7 @@ head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40
 | نقش | مقدار |
 |---|---|
 | مدل اصلی متن | KayaAI: `deepseek/deepseek-v4-flash` |
-| پشتیبان‌ها | Workers AI و Groq (در صورت تنظیم) |
+| پشتیبان‌ها | Workers AI ← Groq ← Bynara / GLM (در صورت تنظیم) |
 
 DeepSeek مدل اصلی باقی می‌ماند؛ مسیرهای پشتیبان برای زمان خطا یا محدودیت سرویس حفظ شده‌اند. درخواست‌های تصویری از مسیر بینایی عبور می‌کنند.
 
@@ -242,6 +245,7 @@ crons = ["0 2 * * *"]
 ```bash
 npx wrangler secret put TELEGRAM_TOKEN
 npx wrangler secret put GROQ_API_KEY
+npx wrangler secret put BYNARA_API_KEY   # اختیاری
 npx wrangler secret put WEBHOOK_SECRET
 npx wrangler secret put VAULT_KEY
 npx wrangler secret put GITHUB_TOKEN      # اختیاری
@@ -427,7 +431,7 @@ npx wrangler secret put TAVILY_API_KEY    # اختیاری
 | ربات جواب نمی‌دهد | وب‌هوک ست نشده، `WEBHOOK_SECRET` یکی نیست یا `OWNER_ID` اشتباه است | `getWebhookInfo` را ببین و مقدارها را چک کن |
 | بعد از تغییر متغیر اثری نیست | Deploy نزده‌ای | Deploy بزن |
 | «OWNER_ID تنظیم نشده» | متغیر هنوز اضافه نشده | مرحله‌ی ۸ |
-| `⚠️ AI_ERROR HTTP 401/403` | کلید یا دسترسی مدل اشتباه است | `GROQ_API_KEY` را چک کن |
+| `⚠️ AI_ERROR HTTP 401/403` | کلید یا دسترسی مدل اشتباه است | کلید مسیر مربوطه (مانند `GROQ_API_KEY` یا `BYNARA_API_KEY`) را چک کن |
 | `⚠️ AI_ERROR HTTP 429` | سقف درخواست یا سهمیه‌ی رایگان تمام شده | نوار سهمیه‌ی داشبورد را ببین یا مدل/سرویس را عوض کن |
 | `⚠️ AI_ERROR ... (پاسخ خالی)` | مدل جواب خالی داد (یا مدل رایگان فعال نشده) | مدل رایگان را در داشبورد فعال کن یا مدل دیگر بگذار |
 | چیزی ذخیره نمی‌شود | مدل بخش یادگیری را ننوشته یا JSON خراب داده | `/debug` را ببین؛ مدل قوی‌تر بگذار؛ یا از `/learn` استفاده کن |
