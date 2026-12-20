@@ -869,3 +869,16 @@ test("project health uses only fixed project GET endpoints and never modifies re
   };
   const result=await t.context.getProjectHealth(t.env);assert.equal(result.github,"ok");assert.equal(result.cloudflare,"ok");assert.equal(requests.length,3);
 });
+test("manual proactive check is owner-authenticated, read-only, rate-limited, and shows local cron heartbeat independently",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  let checks=0;t.context.getProjectHealth=async()=>{checks++;return {github:"ok",cloudflare:"http_403"}};
+  await t.context.setSetting(t.env,"planner_reminder_tick",JSON.stringify({finished_at:t.now(),failed:0}));
+  const api=await authenticatedModelApi(t);
+  const first=await (await api("proactive/check","POST",{})).json();
+  assert.equal(first.checked,true);assert.equal(first.heartbeat.status,"ok");
+  assert.equal(first.health.find(x=>x.name==="cloudflare").status,"http_403");assert.equal(checks,1);
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM proactive_outbox").get().n,0);
+  const second=await (await api("proactive/check","POST",{})).json();assert.equal(second.checked,false);assert.equal(checks,1);
+  t.tick(190000);assert.equal((await (await api("proactive")).json()).heartbeat.status,"stale");
+  const url="https://worker.example/api/dashboard/proactive/check";assert.equal((await t.context.dashboardApi(new Request(url,{method:"POST",body:"{}"}),t.env,new URL(url))).status,401);
+});
