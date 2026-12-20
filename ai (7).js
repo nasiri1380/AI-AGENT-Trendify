@@ -3733,6 +3733,10 @@ async function pcApi(req,env,u){
     if(!dev)return pcJson({error:"unauthorized"},401);
     const generation=dev.generation,now=Date.now(),path=u.pathname.slice("/api/desktop/".length);
     const authenticated=()=>env.DB.prepare("SELECT name FROM desktop_devices WHERE generation=? AND token_hash=?").bind(generation,hash).first();
+    if(path==="verify"){
+      if(!await authenticated())return pcJson({error:"revoked"},401);
+      return pcJson({ok:true,name:dev.name});
+    }
     if(path==="poll"){
       let metrics={};
       try{const raw=await readLimitedBody(req,2048);if(raw)metrics=pcMetrics(JSON.parse(raw)?.metrics)}catch{return pcJson({error:"invalid heartbeat"},400)}

@@ -433,3 +433,21 @@ test("Desktop: only the signed owner dashboard may pair and only status data is 
   assert.equal((await api(123,"desktop/office","DELETE")).status,200);
   assert.equal((await pcRequest(t,token,"poll")).status,401);
 });
+
+test("Desktop: verify authenticates without heartbeat or claiming pending work",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const {token}=await t.context.pcPair(t.env,"office");
+  assert.equal((await pcRequest(t,"f".repeat(64),"verify")).status,401);
+  const verification=await pcRequest(t,token,"verify");assert.equal(verification.status,200);
+  assert.deepEqual(await verification.json(),{ok:true,name:"office"});
+  assert.equal(t.sql.prepare("SELECT last_seen FROM desktop_devices").get().last_seen,0);
+  await pcPoll(t,token);
+  assert.match(await t.context.pcFind(t.env,"123","office | report"),/ثبت شد/);
+  const heartbeat=t.sql.prepare("SELECT last_seen FROM desktop_devices").get().last_seen;
+  t.tick(1000);
+  assert.equal((await pcRequest(t,token,"verify")).status,200);
+  assert.equal(t.sql.prepare("SELECT last_seen FROM desktop_devices").get().last_seen,heartbeat);
+  assert.equal(t.sql.prepare("SELECT state FROM desktop_jobs").get().state,"queued_search");
+  assert.equal(await t.context.pcDisconnect(t.env,"office"),true);
+  assert.equal((await pcRequest(t,token,"verify")).status,401);
+});
