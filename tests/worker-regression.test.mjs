@@ -1105,3 +1105,10 @@ test("no-personal-calendar request suppresses automatic and model-requested pers
   const reply=await t.context.handlePlannerRequest(t.env,"123","بدون بررسی برنامه شخصی من، برای ۹۰ دقیقه مطالعه فرضی چطور زمان را تقسیم کنم؟");
   assert.match(reply,/سه بازه/);
 });
+test("cancelled durable planner jobs cannot write after a model response arrives",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);const id="planner-cancel-model-01";
+  await t.context.createDurableJob(t.env,"123","با توجه به برنامه فردا یک جلسه مطالعه پیدا کن و ثبت کن",{id,kind:"chat",notify:false});
+  t.context.callAI=async()=>{await t.context.manageDurableJob(t.env,"123",id,"cancel");return JSON.stringify({type:"execute",operations:[{action:"create_events",items:[{title:"نباید ثبت شود",start_at:"1405/09/30 09:00",end_at:"1405/09/30 10:00"}]}]})};
+  await t.context.runDurableJob(t.env,"123",id);
+  assert.equal((await t.context.getDurableJob(t.env,"123",id)).status,"cancelled");assert.equal(t.sql.prepare("SELECT count(*) n FROM planner_events").get().n,0);
+});
