@@ -1644,11 +1644,11 @@ async function handleCommand(env, chatId, text, msgId) {
       const deepseekReady=ds?.enabled!==0&&!!deepseekKey;
       const qwenReady=qw?.enabled!==0&&!!(env.AI&&typeof env.AI.run==="function");
       const groqReady=gr?.enabled!==0&&!!groqKey;
-      let t="🧠 ترتیب ثابت مسیریابی مدل‌ها\\n";
-      t+=`۱) DeepSeek اصلی: ${env.KAYA_MODEL||KAYA_MODEL_DEFAULT} — ${deepseekReady?"فعال":"غیرفعال/تنظیم‌نشده"}\\n`;
-      t+=`۲) Workers AI / Qwen پشتیبان اول: ${env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT} — ${qwenReady?"فعال":"غیرفعال/تنظیم‌نشده"}\\n`;
-      t+=`۳) Groq پشتیبان دوم: ${GROQ_MODEL_DEFAULT} — ${groqReady?"فعال":"غیرفعال/تنظیم‌نشده"}\\n`;
-      t+="\\nترتیب اصلی از پنل قابل تغییر نیست؛ فقط کلیدهای جایگزین و فعال/غیرفعال‌سازی قابل مدیریت‌اند.\\n";
+      let t="🧠 ترتیب ثابت مسیریابی مدل‌ها\n";
+      t+=`۱) DeepSeek اصلی: ${env.KAYA_MODEL||KAYA_MODEL_DEFAULT} — ${deepseekReady?"فعال":"غیرفعال/تنظیم‌نشده"}\n`;
+      t+=`۲) Workers AI / Qwen پشتیبان اول: ${env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT} — ${qwenReady?"فعال":"غیرفعال/تنظیم‌نشده"}\n`;
+      t+=`۳) Groq پشتیبان دوم: ${GROQ_MODEL_DEFAULT} — ${groqReady?"فعال":"غیرفعال/تنظیم‌نشده"}\n`;
+      t+="\nترتیب اصلی از پنل قابل تغییر نیست؛ فقط کلیدهای جایگزین و فعال/غیرفعال‌سازی قابل مدیریت‌اند.\n";
       if(arg==="test"){
         const probe=async(name,model,fn)=>{
           const started=Date.now(),trace={};
@@ -1660,12 +1660,15 @@ async function handleCommand(env, chatId, text, msgId) {
             return ok?`${name}: ✅ پاسخ داد (${(elapsed/1000).toFixed(1)} ثانیه)`:`${name}: ❌ ${String(value).slice(AI_ERR.length+1,AI_ERR.length+150)}`;
           }catch(e){return `${name}: ❌ ${String(e?.message||e).slice(0,140)}`;}
         };
-        const msgs=[{role:"user",content:"فقط OK بنویس."}];
-        t+="\\n🔬 تست مستقل هر مسیر:\\n";
-        t+=await probe("DeepSeek",env.KAYA_MODEL||KAYA_MODEL_DEFAULT,trace=>deepseekReady?callProvider({url:env.KAYA_API_URL||KAYA_API_URL_DEFAULT,key:deepseekKey,model:env.KAYA_MODEL||KAYA_MODEL_DEFAULT},msgs,{max_tokens:32,temperature:0,trace},1):`${AI_ERR} provider غیرفعال یا کلید تنظیم نشده`)+"\\n";
-        t+=await probe("Workers AI / Qwen",env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,trace=>qwenReady?callWorkersAI(env,msgs,{max_tokens:32,temperature:0,timeout_ms:15000,trace}):`${AI_ERR} provider غیرفعال یا binding در دسترس نیست`)+"\\n";
-        t+=await probe("Groq",GROQ_MODEL_DEFAULT,trace=>groqReady?callGroq(groqKey,msgs,{max_tokens:32,temperature:0,trace}):`${AI_ERR} provider غیرفعال یا تنظیمات کامل نیست`)+"\\n";
-      }else t+="\\nبرای تست زنده و مستقل هر سه مسیر: /model test";
+        const msgs=[{role:"user",content:"Reply with exactly OK."}];
+        t+="\n🔬 تست مستقل هر مسیر:\n";
+        const results=await Promise.all([
+          probe("DeepSeek",env.KAYA_MODEL||KAYA_MODEL_DEFAULT,trace=>deepseekReady?callProvider({url:env.KAYA_API_URL||KAYA_API_URL_DEFAULT,key:deepseekKey,model:env.KAYA_MODEL||KAYA_MODEL_DEFAULT},msgs,{max_tokens:1024,temperature:0,trace},1):`${AI_ERR} provider غیرفعال یا کلید تنظیم نشده`),
+          probe("Workers AI / Qwen",env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,trace=>qwenReady?callWorkersAI(env,msgs,{max_tokens:512,temperature:0,timeout_ms:20000,trace}):`${AI_ERR} provider غیرفعال یا binding در دسترس نیست`),
+          probe("Groq",GROQ_MODEL_DEFAULT,trace=>groqReady?callGroq(groqKey,msgs,{max_tokens:128,temperature:0,trace}):`${AI_ERR} provider غیرفعال یا تنظیمات کامل نیست`),
+        ]);
+        t+=results.join("\n")+"\n";
+      }else t+="\nبرای تست زنده و مستقل هر سه مسیر: /model test";
       return send(env,chatId,t);
     }
 
@@ -1745,7 +1748,7 @@ async function recordProviderEvent(env,provider,model,ok,elapsedMs,result) {
     if(!ok){
       const message=String(result||"");
       const http=message.match(/HTTP\s+\d{3}/i);
-      errorCode=http?http[0].toUpperCase():/timeout/i.test(message)?"timeout":/network/i.test(message)?"network":/cooling down/i.test(message)?"cooldown":/disabled|missing|unavailable/i.test(message)?"disabled":"provider_error";
+      errorCode=/completion token limit/i.test(message)?"completion_limit":http?http[0].toUpperCase():/timeout/i.test(message)?"timeout":/network/i.test(message)?"network":/cooling down/i.test(message)?"cooldown":/disabled|missing|unavailable/i.test(message)?"disabled":"provider_error";
     }
     await env.DB.prepare("INSERT INTO provider_events(ts,provider,model,ok,latency_ms,error_code) VALUES(?,?,?,?,?,?)")
       .bind(Date.now(),String(provider).slice(0,80),String(model).slice(0,120),ok?1:0,Math.max(0,Math.min(120000,Math.round(elapsedMs||0))),errorCode).run();
@@ -1896,6 +1899,10 @@ async function callWorkersAI(env, messages, opts = {}) {
     if (message?.tool_calls?.length) {
       return `${AI_ERR} Workers AI returned native tool_calls without text; Trendify expects its ###TOOL### text protocol`;
     }
+    if(result?.choices?.[0]?.finish_reason==="length"){
+      recordModelTokens(opts,result?.usage);
+      return `${AI_ERR} Workers AI completion token limit reached before a final answer`;
+    }
     return `${AI_ERR} Workers AI returned an empty or unsupported response`;
   } catch (e) {
     const message = String(e?.message || e);
@@ -1937,8 +1944,12 @@ async function callProvider(cfg, messages, opts, attempts) {
           headers: { Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json" },
           body: JSON.stringify(body),
           signal: ctl.signal,
-          ...(cfg.groq ? {redirect:"error"} : {})
+          ...(cfg.groq ? {redirect:"manual"} : {})
         });
+        if(cfg.groq && res.status>=300 && res.status<400){
+          last="HTTP "+res.status+": Groq redirect refused";
+          break;
+        }
         text = await res.text();
       } finally {
         clearTimeout(timer);
@@ -1955,7 +1966,15 @@ async function callProvider(cfg, messages, opts, attempts) {
       if (res.ok && content.trim()) {recordModelTokens(opts,data?.usage);return content;}
       if (res.ok && message?.tool_calls?.length) {
         last = "provider returned native tool_calls, but no compatible tool-call payload was supplied";
-      } else last = cfg.groq ? `HTTP ${res.status}: ${res.ok?"empty or unsupported response":res.status===401||res.status===403?"invalid key or access denied":res.status===429?"rate limited":"Groq request failed"}` : `HTTP ${res.status}: ${text.slice(0, 400)}${res.ok && !content.trim() ? " (پاسخ خالی یا قالب ناشناخته)" : ""}`;
+      } else if(res.ok && data?.choices?.[0]?.finish_reason==="length"){
+        recordModelTokens(opts,data?.usage);
+        last="completion token limit reached before a final answer";
+      } else if(res.ok){
+        last="provider returned an empty or unsupported final response";
+      } else {
+        // Do not leak raw upstream JSON (it can include reasoning or private data).
+        last=`HTTP ${res.status}: ${res.status===401||res.status===403?"invalid key or access denied":res.status===429?"rate limited":"model provider request failed"}`;
+      }
     } catch (e) {
       last = e?.name === "AbortError" || String(e?.message || "").includes("timeout")
         ? "timeout: model provider exceeded request deadline"
@@ -2770,7 +2789,7 @@ x=p.match(/^models\/(deepseek|qwen|groq)$/);if(m==="POST"&&x){const provider=x[1
 x=p.match(/^models\/(deepseek|qwen|groq)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM model_settings WHERE provider=?").bind(x[1]).run();await audit(env,"model","DELETE","model_settings/"+x[1],200,true);return dashJSON({ok:true,provider:x[1],note:"تنظیمات رمزنگاری‌شده حذف شد؛ تنظیمات محیطی در صورت وجود دوباره اعمال می‌شوند."})}
 if(m==="GET"&&p==="agents"){const [tasks,memories]=await Promise.all([env.DB.prepare("SELECT id,parent_id,role,task,status,result,model,created_at,updated_at FROM agent_tasks ORDER BY created_at DESC LIMIT 50").all(),env.DB.prepare("SELECT role,content,updated_at FROM agent_memories ORDER BY role").all()]);return dashJSON({tasks:tasks.results,memories:memories.results})}
 if(m==="GET"&&p==="improvements")return dashJSON({items:(await env.DB.prepare("SELECT id,title,summary,risk,test_plan,status,pr_url,pr_number,created_at,updated_at FROM improvement_proposals ORDER BY created_at DESC LIMIT 50").all()).results});
-if(m==="GET"&&p==="audit")return dashJSON({items:(await env.DB.prepare("SELECT ts,service,method,url,status,approved FROM audit ORDER BY id DESC LIMIT 50").all()).results});if(m==="POST"&&p==="backup"){const v=await backupToGitHub(env);if(v===false)return bad("GitHub تنظیم نشده",503);return dashJSON({ok:true})}if(m==="POST"&&p==="restore")return dashJSON({ok:true,result:await restoreFromGitHub(env)});if(m==="POST"&&p==="test"){const t=Date.now(),v=await callAI(env,[{role:"user",content:"فقط OK بنویس."}],{max_tokens:32,temperature:0});return dashJSON({ok:!isAIError(v),text:String(v).slice(0,250),ms:Date.now()-t})}return bad("مسیر پیدا نشد",404)}catch(e){console.error("dashboard api",e);return bad("خطای داخلی",500)}}
+if(m==="GET"&&p==="audit")return dashJSON({items:(await env.DB.prepare("SELECT ts,service,method,url,status,approved FROM audit ORDER BY id DESC LIMIT 50").all()).results});if(m==="POST"&&p==="backup"){const v=await backupToGitHub(env);if(v===false)return bad("GitHub تنظیم نشده",503);return dashJSON({ok:true})}if(m==="POST"&&p==="restore")return dashJSON({ok:true,result:await restoreFromGitHub(env)});if(m==="POST"&&p==="test"){const t=Date.now(),v=await callAI(env,[{role:"user",content:"Reply with exactly OK."}],{max_tokens:1024,temperature:0});return dashJSON({ok:!isAIError(v),text:String(v).slice(0,250),ms:Date.now()-t})}return bad("مسیر پیدا نشد",404)}catch(e){console.error("dashboard api",e);return bad("خطای داخلی",500)}}
 // ==================== دیتابیس: ساخت خودکار جدول‌ها ====================
 
 let schemaReady = false;

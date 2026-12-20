@@ -181,7 +181,7 @@ test("Groq is the third route only after DeepSeek and Workers AI fail",async()=>
       routes.push("groq");
       const body=JSON.parse(options.body);
       assert.equal(options.headers.Authorization,"Bearer synthetic-groq");
-      assert.equal(options.redirect,"error");
+      assert.equal(options.redirect,"manual");
       assert.equal(body.model,groqModel);assert.equal(body.reasoning_effort,"none");assert.equal(body.max_completion_tokens,1500);assert.equal(body.max_tokens,undefined);
       return answer();
     }
@@ -242,4 +242,42 @@ test("Groq rate limits are diagnosed without leaking upstream content or credent
   const r=await t.context.callAI(t.env,[{role:"user",content:"test"}]);
   assert.match(r,/HTTP 429/);assert.ok(!r.includes("synthetic-secret"));assert.ok(!r.includes("private message"));
   assert.equal(t.sql.prepare("SELECT error_code FROM provider_events WHERE provider='Groq'").get().error_code,"HTTP 429");
+});
+
+test("Groq uses Workers-compatible manual redirects and refuses redirect hops",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  t.env.GROQ_API_KEY="synthetic-groq";
+  let calls=0;
+  t.context.fetch=async(url,opts)=>{
+    calls++;assert.equal(url,groqEndpoint);assert.equal(opts.redirect,"manual");
+    return new Response(null,{status:307,headers:{Location:"https://unexpected.example/"}});
+  };
+  const result=await t.context.callAI(t.env,[{role:"user",content:"test"}]);
+  assert.match(result,/HTTP 307: Groq redirect refused/);assert.equal(calls,1);
+});
+test("reasoning-only truncated completions are diagnosed without exposing reasoning text",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const truncated={choices:[{finish_reason:"length",message:{content:null,reasoning_content:"private synthetic reasoning"}}],usage:{prompt_tokens:12,completion_tokens:32,total_tokens:44}};
+  t.env.AI={run:async()=>truncated};
+  const qwen=await t.context.callWorkersAI(t.env,[{role:"user",content:"test"}],{max_tokens:32});
+  assert.match(qwen,/completion token limit/);assert.ok(!qwen.includes("private synthetic reasoning"));
+  t.context.fetch=async()=>Response.json(truncated);
+  const deepseek=await t.context.callProvider({url:"https://example.invalid",key:"fake",model:"test"},[{role:"user",content:"test"}],{max_tokens:32},1);
+  assert.match(deepseek,/completion token limit/);assert.ok(!deepseek.includes("private synthetic reasoning"));assert.ok(!deepseek.includes("HTTP 200"));
+});
+test("model test independently probes all routes with enough completion tokens and actual line breaks",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.KAYA_API_KEY="fake";t.env.GROQ_API_KEY="fake";
+  const probes=[];let output;
+  t.env.AI={run:async(model,body)=>{probes.push("workers");assert.equal(body.max_completion_tokens,512);return {choices:[{message:{content:"OK"}}]}}};
+  t.context.fetch=async(url,opts)=>{
+    const body=JSON.parse(opts.body);
+    if(String(url).includes("api.telegram.org")){output=body.text;return Response.json({ok:true,result:{message_id:42}})}
+    if(url===groqEndpoint){probes.push("groq");assert.equal(opts.redirect,"manual");assert.equal(body.max_completion_tokens,128);assert.equal(body.reasoning_effort,"none");}
+    else{probes.push("deepseek");assert.equal(body.max_tokens,1024);}
+    assert.equal(body.messages[0].content,"Reply with exactly OK.");return answer();
+  };
+  await t.context.handleCommand(t.env,"123","/model test",1234);
+  assert.deepEqual(probes.sort(),["deepseek","groq","workers"]);
+  for(const name of ["DeepSeek","Workers AI / Qwen","Groq"])assert.ok(output.includes(name+": ✅"),output);
+  assert.ok(output.includes("\n"));assert.ok(!output.includes("\\n"));
 });
