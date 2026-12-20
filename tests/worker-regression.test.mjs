@@ -109,3 +109,60 @@ test("atomic pending approval cannot be consumed twice",async()=>{
   assert.equal(t.sql.prepare("SELECT count(*) n FROM pending").get().n,0);
   assert.equal(t.calls.filter(x=>String(x.text||"").includes("ذخیره شد")).length,1);
 });
+
+test("natural Persian reminders recognize relative durations and explicit requests",()=>{
+  const t=makeEnv();
+  const cases=[
+    ["دو دقیقه دیگه بهم یاد اوری کن گاز رو خاموش کنم",2,"گاز رو خاموش کنم"],
+    ["دو دقیقه دیگه بهم یاد آوری کن شیر آب رو ببندم",2,"شیر آب رو ببندم"],
+    ["۲ دقیقه بعد یادآوری کن مطالعه کنم",2,"مطالعه کنم"],
+    ["بعد از ٢ دقیقه بهم یادآوری کن که کتاب بخونم",2,"کتاب بخونم"],
+    ["لطفاً یادم بنداز یه دقیقه دیگه آب بخورم",1,"آب بخورم"],
+    ["نیم ساعت دیگه یادم بینداز تماس بگیرم",30,"تماس بگیرم"],
+    ["بیست و پنج دقیقه دیگر یادآوری کن استراحت کنم",25,"استراحت کنم"],
+    ["دو ساعت بعد بهم یادآوری کن دارو را بررسی کنم",120,"دارو را بررسی کنم"],
+    ["میشه یادم بندازی؟",null,null],
+    ["چرا وقتی میگم دو دقیقه دیگه بهم یادآوری کن کار نمیکنه؟",null,null],
+    ["مثلا دو دقیقه دیگه یادآوری کن مطالعه کنم",null,null],
+    ["دو دقیقه دیگه یادآوری نکن مطالعه کنم",null,null],
+    ["دو دقیقه دیگه یه جلسه مطالعه ثبت کن",null,null],
+    ["دو دقیقه دیگه یادم بنداز سه ساعت بعد تماس بگیرم",null,null],
+    ["فردا ساعت ۹ یادآوری کن مطالعه کنم",null,null],
+    ["دو دقیقه دیگه یادم بنداز",null,null],
+    ["اگر گفتم دو دقیقه دیگه یادآوری کن مطالعه کنم",null,null],
+    ["۰ دقیقه دیگه یادآوری کن مطالعه کنم",null,null]
+  ];
+  for(const [input,minutes,title] of cases){
+    const r=t.context.parseRelativeReminderRequest(input);
+    if(minutes===null)assert.equal(r,null,input);
+    else{assert.equal(r?.in_minutes,minutes,input);assert.equal(r.title,title,input);}
+  }
+});
+test("a Telegram natural-language reminder registers and delivers without any LLM",async()=>{
+  const t=makeEnv();
+  t.env.WEBHOOK_SECRET="test-secret";
+  const payload={update_id:80,message:{message_id:81,chat:{id:123},from:{id:123},text:"دو دقیقه دیگه بهم یاد آوری کن مطالعه کنم"}};
+  const req=()=>new Request("https://worker.example/",{method:"POST",headers:{"Content-Type":"application/json","X-Telegram-Bot-Api-Secret-Token":"test-secret"},body:JSON.stringify(payload)});
+  const pending=[];const ctx={waitUntil(p){pending.push(p)}};
+  const result=await t.context.__worker.fetch(req(),t.env,ctx);await Promise.all(pending);
+  assert.equal(result.status,200);const [r]=select(t.sql);
+  assert.equal(r.title,"مطالعه کنم");assert.equal(r.remind_at,t.now()+120000);
+  assert.equal(t.calls.filter(c=>String(c.text).includes("ثبت شد")).length,1);
+  await t.context.__worker.fetch(req(),t.env,ctx);
+  assert.equal(select(t.sql).length,1);
+  t.tick(119999);await t.context.runDuePlannerReminders(t.env,t.now());
+  assert.equal(select(t.sql)[0].sent_at,null);
+  t.tick(1);await t.context.runDuePlannerReminders(t.env,t.now());
+  assert.ok(select(t.sql)[0].sent_at);
+  assert.equal(t.calls.filter(c=>String(c.text).includes("⏰ یادآوری")).length,1);
+});
+test("direct registration is idempotent across webhook retries, without moving the due time",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const request={title:"مطالعه",in_minutes:2};
+  const original=t.now()+120000;
+  const replies=await Promise.all([1,2].map(()=>t.context.createPlannerReminder(t.env,request,"123",t.now(),undefined,"message:99")));
+  assert.equal(replies[0],replies[1]);assert.equal(select(t.sql).length,1);
+  t.tick(180000);
+  await t.context.createPlannerReminder(t.env,request,"123",t.now(),undefined,"message:99");
+  assert.equal(select(t.sql).length,1);assert.equal(select(t.sql)[0].remind_at,original);
+});
