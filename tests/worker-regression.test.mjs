@@ -226,7 +226,7 @@ test("dashboard securely stores Groq key and reports the new routing order",asyn
   const hmacKey=await t.context.dashSign(new TextEncoder().encode("WebAppData"),t.env.TELEGRAM_TOKEN);
   params.set("hash",Array.from(new Uint8Array(await t.context.dashSign(hmacKey,data)),x=>x.toString(16).padStart(2,"0")).join(""));
   const api=async(path,method="GET",body)=>{const url="https://worker.example/api/dashboard/"+path;return t.context.dashboardApi(new Request(url,{method,headers:{"X-Tg-Init":params.toString(),"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),t.env,new URL(url))};
-  let res=await api("models");let modelInfo=await res.json();assert.deepEqual(modelInfo.route,["deepseek","qwen","groq","sambanova"]);assert.equal(modelInfo.items[3].keyConfigured,false);assert.equal(modelInfo.items[2].keyConfigured,false);
+  let res=await api("models");let modelInfo=await res.json();assert.deepEqual(modelInfo.route,["deepseek","qwen","groq"]);assert.equal(modelInfo.items[2].keyConfigured,false);
   res=await api("models/groq","POST",{key:"synthetic-vault-groq",enabled:true});assert.equal(res.status,200);
   const stored=t.sql.prepare("SELECT secret_enc FROM model_settings WHERE provider='groq'").get().secret_enc;
   assert.ok(stored);assert.notEqual(stored,"synthetic-vault-groq");
@@ -235,6 +235,9 @@ test("dashboard securely stores Groq key and reports the new routing order",asyn
   t.context.fetch=async(url,options)=>{assert.equal(url,groqEndpoint);assert.equal(options.headers.Authorization,"Bearer synthetic-vault-groq");return answer()};
   assert.equal(await t.context.callAI(t.env,[{role:"user",content:"test"}]),"OK");
   assert.equal((await api("models/gemini","POST",{enabled:true,key:"old"})).status,404);
+  assert.equal((await api("models/sambanova","POST",{enabled:true,key:"old"})).status,404);
+  assert.equal((await api("models/sambanova","DELETE")).status,404);
+  assert.equal(t.sql.prepare("SELECT count(*) n FROM model_settings WHERE provider='sambanova'").get().n,0);
 });
 test("Groq rate limits are diagnosed without leaking upstream content or credentials",async()=>{
   const t=makeEnv();await t.context.ensureSchema(t.env);t.env.GROQ_API_KEY="synthetic-secret";
@@ -265,118 +268,36 @@ test("reasoning-only truncated completions are diagnosed without exposing reason
   const deepseek=await t.context.callProvider({url:"https://example.invalid",key:"fake",model:"test"},[{role:"user",content:"test"}],{max_tokens:32},1);
   assert.match(deepseek,/completion token limit/);assert.ok(!deepseek.includes("private synthetic reasoning"));assert.ok(!deepseek.includes("HTTP 200"));
 });
-test("model test independently probes all four routes with enough completion tokens and actual line breaks",async()=>{
-  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.KAYA_API_KEY="fake";t.env.GROQ_API_KEY="fake";t.env.SAMBANOVA_API_KEY="fake";
+test("model test independently probes all routes with enough completion tokens and actual line breaks",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.KAYA_API_KEY="fake";t.env.GROQ_API_KEY="fake";
   const probes=[];let output;
   t.env.AI={run:async(model,body)=>{probes.push("workers");assert.equal(body.max_completion_tokens,512);return {choices:[{message:{content:"OK"}}]}}};
   t.context.fetch=async(url,opts)=>{
     const body=JSON.parse(opts.body);
     if(String(url).includes("api.telegram.org")){output=body.text;return Response.json({ok:true,result:{message_id:42}})}
     if(url===groqEndpoint){probes.push("groq");assert.equal(opts.redirect,"manual");assert.equal(body.max_completion_tokens,128);assert.equal(body.reasoning_effort,"none");}
-    else if(url===sambaEndpoint){probes.push("sambanova");assert.equal(body.max_tokens,1024);assert.equal(body.model,"GLM-5.3");assert.equal(opts.redirect,"manual");}
     else{probes.push("deepseek");assert.equal(body.max_tokens,1024);}
     assert.equal(body.messages[0].content,"Reply with exactly OK.");return answer();
   };
   await t.context.handleCommand(t.env,"123","/model test",1234);
-  assert.deepEqual(probes.sort(),["deepseek","groq","sambanova","workers"]);
-  for(const name of ["DeepSeek","Workers AI / Qwen","Groq","SambaNova"])assert.ok(output.includes(name+": ✅"),output);
+  assert.deepEqual(probes.sort(),["deepseek","groq","workers"]);
+  for(const name of ["DeepSeek","Workers AI / Qwen","Groq"])assert.ok(output.includes(name+": ✅"),output);
   assert.ok(output.includes("\n"));assert.ok(!output.includes("\\n"));
 });
 
-const sambaEndpoint="https://api.sambanova.ai/v1/chat/completions";
-test("SambaNova is last after all three existing providers fail",async()=>{
+test("a removed SambaNova integration cannot be called even if old vault or environment data exists",async()=>{
   const t=makeEnv();await t.context.ensureSchema(t.env);
-  t.env.KAYA_API_KEY="synthetic-kaya";t.env.GROQ_API_KEY="synthetic-groq";t.env.SAMBANOVA_API_KEY="synthetic-samba";
-  const calls=[];t.env.AI={run:async()=>{calls.push("workers");throw Error("synthetic outage")}};
-  t.context.fetch=async(url,opts)=>{
-    if(url===sambaEndpoint){
-      calls.push("sambanova");assert.equal(opts.headers.Authorization,"Bearer synthetic-samba");
-      assert.equal(opts.redirect,"manual");const body=JSON.parse(opts.body);
-      assert.equal(body.model,"GLM-5.3");assert.equal(body.reasoning_effort,"low");assert.equal(body.stream,false);assert.equal(body.max_tokens,1500);
-      return answer("samba response");
-    }
-    if(url===groqEndpoint){calls.push("groq");assert.equal(opts.headers.Authorization,"Bearer synthetic-groq")}
-    else{calls.push("deepseek");assert.equal(opts.headers.Authorization,"Bearer synthetic-kaya")}
-    return Response.json({error:"synthetic outage"},{status:503});
+  t.env.SAMBANOVA_API_KEY="obsolete-samba-key";t.env.GROQ_API_KEY="synthetic-groq";
+  t.sql.prepare("INSERT INTO model_settings VALUES('sambanova','obsolete-ciphertext',1,?)").run(t.now());
+  await t.context.setSetting(t.env,"ops_sambanova_probe_pending",JSON.stringify({id:"obsolete",expires_at:t.now()+60000}));
+  let calls=0;
+  t.context.fetch=async(url,options)=>{
+    calls++;assert.equal(url,groqEndpoint);assert.equal(options.headers.Authorization,"Bearer synthetic-groq");
+    return Response.json({error:"simulated credit issue"},{status:402});
   };
-  const trace={};assert.equal(await t.context.callAI(t.env,[{role:"user",content:"سلام"}],{trace}),"samba response");
-  assert.deepEqual(calls,["deepseek","workers","groq","sambanova"]);assert.equal(trace.provider,"SambaNova");assert.equal(trace.primary,"GLM-5.3");
-  assert.equal(t.sql.prepare("SELECT provider FROM provider_events WHERE ok=1").get().provider,"SambaNova");
-});
-test("SambaNova is not invoked for images, disabled settings, or healthy earlier route",async()=>{
-  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.SAMBANOVA_API_KEY="synthetic";
-  let sambaCalls=0;t.context.fetch=async(url)=>{assert.equal(url,sambaEndpoint);sambaCalls++;return answer()};
-  const vision=[{role:"user",content:[{type:"image_url",image_url:{url:"data:image/png;base64,AAAA"}}]}];
-  assert.match(await t.context.callAI(t.env,vision),/AI_ERROR/);assert.equal(sambaCalls,0);
-  const message=[{role:"user",content:"hello"}];
-  t.env.AI={run:async()=>({response:"healthy first fallback"})};
-  assert.equal(await t.context.callAI(t.env,message),"healthy first fallback");assert.equal(sambaCalls,0);
-  delete t.env.AI;t.sql.prepare("INSERT INTO model_settings VALUES('sambanova',NULL,0,?)").run(t.now());
-  assert.match(await t.context.callAI(t.env,message),/SAMBANOVA_API_KEY/);assert.equal(sambaCalls,0);
-});
-test("routing reserves time for a configured SambaNova fallback when the first three time out",async()=>{
-  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.KAYA_API_KEY="fake";t.env.GROQ_API_KEY="fake";t.env.SAMBANOVA_API_KEY="fake";t.env.AI={run:async()=>{}};
-  const deadline=t.now()+40000;const paths=[];
-  const fail=(name,opts)=>{paths.push(name);t.tick(opts.timeout_ms);return vm.runInContext("AI_ERR",t.context)+" timeout: synthetic"};
-  t.context.callProvider=async(cfg,messages,opts)=>cfg.samba?(paths.push("samba"),assert.ok(deadline-t.now()>=9000),"OK"):fail("deepseek",opts);
-  t.context.callWorkersAI=async(env,messages,opts)=>fail("workers",opts);
-  t.context.callGroq=async(key,messages,opts)=>fail("groq",opts);
-  assert.equal(await t.context.callAI(t.env,[{role:"user",content:"test"}],{timeout_ms:12000,deadline_ms:deadline}),"OK");
-  assert.deepEqual(paths,["deepseek","workers","groq","samba"]);
-});
-test("SambaNova uses its encrypted vault credential and rejects redirects",async()=>{
-  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.VAULT_KEY="synthetic-vault-key-with-enough-entropy";
-  const params=new URLSearchParams({auth_date:String(Math.floor(t.now()/1000)),user:JSON.stringify({id:123,first_name:"Test"})});
-  const data=[...params.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>k+"="+v).join("\n");
-  const hmacKey=await t.context.dashSign(new TextEncoder().encode("WebAppData"),t.env.TELEGRAM_TOKEN);
-  params.set("hash",Array.from(new Uint8Array(await t.context.dashSign(hmacKey,data)),x=>x.toString(16).padStart(2,"0")).join(""));
-  const api=async(path,method="GET",body)=>{const url="https://worker.example/api/dashboard/"+path;return t.context.dashboardApi(new Request(url,{method,headers:{"X-Tg-Init":params.toString(),"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),t.env,new URL(url))};
-  const r=await api("models/sambanova","POST",{key:"synthetic-samba-vault",enabled:true});assert.equal(r.status,200);
-  const vault=t.sql.prepare("SELECT secret_enc FROM model_settings WHERE provider='sambanova'").get().secret_enc;assert.ok(vault);assert.notEqual(vault,"synthetic-samba-vault");
-  const info=await (await api("models")).json();assert.equal(info.items[3].keySource,"vault");assert.ok(!JSON.stringify(info).includes("synthetic-samba-vault"));
-  let requests=0;t.context.fetch=async(url,opts)=>{requests++;assert.equal(url,sambaEndpoint);assert.equal(opts.headers.Authorization,"Bearer synthetic-samba-vault");assert.equal(opts.redirect,"manual");return new Response(null,{status:307,headers:{Location:"https://unexpected.example/"}})};
-  const result=await t.context.callAI(t.env,[{role:"user",content:"test"}]);assert.match(result,/HTTP 307: SambaNova redirect refused/);assert.equal(requests,1);
-});
-
-test("SambaNova allows 45-second independent diagnostics, while other providers remain capped at 20 seconds",async()=>{
-  const t=makeEnv();await t.context.ensureSchema(t.env);
-  const deadlines=[];t.context.setTimeout=(fn,ms)=>{deadlines.push(ms);return 1};t.context.clearTimeout=()=>{};
-  t.context.fetch=async()=>answer();
-  const messages=[{role:"user",content:"test"}];
-  assert.equal(await t.context.callSambaNova("fake",messages,{timeout_ms:45000}),"OK");
-  assert.equal(await t.context.callGroq("fake",messages,{timeout_ms:45000}),"OK");
-  assert.equal(await t.context.callSambaNova("fake",messages,{timeout_ms:45000,deadline_ms:t.now()+9000}),"OK");
-  assert.deepEqual(deadlines,[45000,20000,9000]);
-});
-test("the final SambaNova route can use the remaining total deadline",async()=>{
-  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.SAMBANOVA_API_KEY="synthetic";
-  const timers=[];t.context.setTimeout=(fn,ms)=>{timers.push(ms);return 1};t.context.clearTimeout=()=>{};
-  t.context.fetch=async(url)=>{assert.equal(url,sambaEndpoint);return answer()};
-  assert.equal(await t.context.callAI(t.env,[{role:"user",content:"test"}],{timeout_ms:12000,deadline_ms:t.now()+40000}),"OK");
-  assert.deepEqual(timers,[39500]);
-});
-test("queued live diagnostics are atomically claimed, never repeated, and expire",async()=>{
-  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.SAMBANOVA_API_KEY="synthetic";
-  let n=0;t.context.fetch=async(url,opts)=>{
-    n++;assert.equal(url,sambaEndpoint);assert.equal(JSON.parse(opts.body).messages[0].content,"Reply with exactly OK.");
-    return answer("OK");
-  };
-  await t.context.runPendingSambaNovaProbe(t.env);assert.equal(n,0);
-  const key="ops_sambanova_probe_pending";
-  await t.context.setSetting(t.env,key,JSON.stringify({id:"probe-ok",expires_at:t.now()+60000}));
-  await Promise.all([t.context.runPendingSambaNovaProbe(t.env),t.context.runPendingSambaNovaProbe(t.env)]);
-  assert.equal(n,1);assert.equal(await t.context.getSetting(t.env,key),null);
-  const d=JSON.parse(await t.context.getSetting(t.env,"ops_sambanova_probe_result"));assert.equal(d.id,"probe-ok");assert.equal(d.model,"GLM-5.3");assert.equal(d.ok,true);assert.equal(d.state,"finished");assert.ok(!JSON.stringify(d).includes("synthetic"));
-  await t.context.setSetting(t.env,key,JSON.stringify({id:"probe-expired",expires_at:t.now()-1}));await t.context.runPendingSambaNovaProbe(t.env);assert.equal(n,1);
-});
-
-test("GLM-5.3 billing rejection is clearly reported without exposing upstream data",async()=>{
-  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.SAMBANOVA_API_KEY="synthetic";
-  t.context.fetch=async(url,opts)=>{
-    assert.equal(url,sambaEndpoint);assert.equal(JSON.parse(opts.body).model,"GLM-5.3");
-    return Response.json({error:{message:"private billing data"}},{status:402});
-  };
-  const result=await t.context.callAI(t.env,[{role:"user",content:"test"}]);
-  assert.match(result,/HTTP 402: payment required or insufficient credits/);assert.ok(!result.includes("private billing data"));
-  assert.equal(t.sql.prepare("SELECT error_code FROM provider_events WHERE provider='SambaNova'").get().error_code,"HTTP 402");
+  const reply=await t.context.callAI(t.env,[{role:"user",content:"test"}]);
+  assert.match(reply,/HTTP 402: payment required or insufficient credits/);assert.equal(calls,1);
+  let future;await t.context.__worker.scheduled({cron:"* * * * *",scheduledTime:t.now()},t.env,{waitUntil(p){future=p}});await future;
+  assert.equal(calls,1);assert.ok(t.sql.prepare("SELECT value FROM settings WHERE key='planner_reminder_tick'").get());
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM provider_events WHERE provider='SambaNova'").get().n,0);
 });

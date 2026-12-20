@@ -5,7 +5,7 @@
 //  - شخصیت قفل‌شده (فقط با دستور /persona عوض می‌شود)
 //  - بکاپ گیت‌هاب، پاکسازی شبانه، گزارش هفتگی
 //
-//  Secrets:  TELEGRAM_TOKEN, GROQ_API_KEY (Groq fallback), SAMBANOVA_API_KEY (SambaNova fallback), WEBHOOK_SECRET, VAULT_KEY, GITHUB_TOKEN, TAVILY_API_KEY (اختیاری)
+//  Secrets:  TELEGRAM_TOKEN, GROQ_API_KEY (Groq fallback), WEBHOOK_SECRET, VAULT_KEY, GITHUB_TOKEN, TAVILY_API_KEY (اختیاری)
 //  فایل‌ها: txt/کد/csv/json، docx، pptx، xlsx (PDF هنوز نه)
 //  Vars:     AI_PRIMARY_PROVIDER=workers_ai, AI_PRIMARY_MODEL (اختیاری)، GROQ_API_KEY برای Groq fallback، AI_VISION=1، AI_REASONING_EFFORT=low، OWNER_ID, GITHUB_REPO, TIMEZONE, SELF_WORKER_NAME
 //  Bindings: AI (Workers AI), DB (D1)
@@ -288,13 +288,11 @@ export default {
           await (async()=>{await ensureReminderSchema(env);await runDuePlannerReminders(env,event.scheduledTime)})().catch(()=>console.error("planner reminder tick failed"));
           // Keep heavier jobs on their previous five-minute cadence, independently of delivery.
           const tick = Number(event.scheduledTime) || Date.now();
-          const providerProbe=runPendingSambaNovaProbe(env).catch(()=>console.error("queued provider diagnostic failed"));
           if (event.cron === "*/5 * * * *" || Math.floor(tick / 60000) % 5 === 0) {
             await ensureSchema(env);
             const jobs=await Promise.allSettled([runDueAutomations(env,tick),materializePlannerRoutines(env,tick)]);
             for(const job of jobs)if(job.status==="rejected")console.error("scheduled background job failed");
           }
-          await providerProbe;
         }
         if (!event.cron || event.cron === "0 2 * * *") {
           await ensureSchema(env);
@@ -515,8 +513,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file) {
 
   const usedModel = trace.primary || trace.fallback || "";
   const normalizedModel = String(usedModel).toLowerCase();
-  const modelLabel = trace.provider === "SambaNova" ? "posh3"
-    : trace.provider === "Groq" ? "posh2"
+  const modelLabel = trace.provider === "Groq" ? "posh2"
     : normalizedModel.includes("deepseek") ? "deep"
     : normalizedModel.includes("qwen") ? "posh1"
     : "";
@@ -1641,11 +1638,9 @@ async function handleCommand(env, chatId, text, msgId) {
     case "/model": {
       const rows=await env.DB.prepare("SELECT provider,secret_enc,enabled FROM model_settings").all().catch(()=>({results:[]}));
       const map=new Map((rows.results||[]).map(x=>[x.provider,x]));
-      const ds=map.get("deepseek"), qw=map.get("qwen"), gr=map.get("groq"), sn=map.get("sambanova");
+      const ds=map.get("deepseek"), qw=map.get("qwen"), gr=map.get("groq");
       const deepseekKey=ds?.secret_enc?await decryptSecret(env,ds.secret_enc).catch(()=>env.KAYA_API_KEY||""):(env.KAYA_API_KEY||"");
       const groqKey=gr?.secret_enc?await decryptSecret(env,gr.secret_enc).catch(()=>env.GROQ_API_KEY||""):(env.GROQ_API_KEY||"");
-      const sambaKey=sn?.secret_enc?await decryptSecret(env,sn.secret_enc).catch(()=>env.SAMBANOVA_API_KEY||""):(env.SAMBANOVA_API_KEY||"");
-      const sambaReady=sn?.enabled!==0&&!!sambaKey;
       const deepseekReady=ds?.enabled!==0&&!!deepseekKey;
       const qwenReady=qw?.enabled!==0&&!!(env.AI&&typeof env.AI.run==="function");
       const groqReady=gr?.enabled!==0&&!!groqKey;
@@ -1653,7 +1648,6 @@ async function handleCommand(env, chatId, text, msgId) {
       t+=`۱) DeepSeek اصلی: ${env.KAYA_MODEL||KAYA_MODEL_DEFAULT} — ${deepseekReady?"فعال":"غیرفعال/تنظیم‌نشده"}\n`;
       t+=`۲) Workers AI / Qwen پشتیبان اول: ${env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT} — ${qwenReady?"فعال":"غیرفعال/تنظیم‌نشده"}\n`;
       t+=`۳) Groq پشتیبان دوم: ${GROQ_MODEL_DEFAULT} — ${groqReady?"فعال":"غیرفعال/تنظیم‌نشده"}\n`;
-      t+=`۴) SambaNova پشتیبان سوم (متن): ${SAMBANOVA_MODEL_DEFAULT} — ${sambaReady?"فعال":"غیرفعال/تنظیم‌نشده"}\n`;
       t+="\nترتیب اصلی از پنل قابل تغییر نیست؛ فقط کلیدهای جایگزین و فعال/غیرفعال‌سازی قابل مدیریت‌اند.\n";
       if(arg==="test"){
         const probe=async(name,model,fn)=>{
@@ -1672,10 +1666,9 @@ async function handleCommand(env, chatId, text, msgId) {
           probe("DeepSeek",env.KAYA_MODEL||KAYA_MODEL_DEFAULT,trace=>deepseekReady?callProvider({url:env.KAYA_API_URL||KAYA_API_URL_DEFAULT,key:deepseekKey,model:env.KAYA_MODEL||KAYA_MODEL_DEFAULT},msgs,{max_tokens:1024,temperature:0,trace},1):`${AI_ERR} provider غیرفعال یا کلید تنظیم نشده`),
           probe("Workers AI / Qwen",env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,trace=>qwenReady?callWorkersAI(env,msgs,{max_tokens:512,temperature:0,timeout_ms:20000,trace}):`${AI_ERR} provider غیرفعال یا binding در دسترس نیست`),
           probe("Groq",GROQ_MODEL_DEFAULT,trace=>groqReady?callGroq(groqKey,msgs,{max_tokens:128,temperature:0,trace}):`${AI_ERR} provider غیرفعال یا تنظیمات کامل نیست`),
-          probe("SambaNova",SAMBANOVA_MODEL_DEFAULT,trace=>sambaReady?callSambaNova(sambaKey,msgs,{max_tokens:1024,temperature:0,timeout_ms:SAMBANOVA_PROBE_TIMEOUT_MS,trace}):`${AI_ERR} provider غیرفعال یا کلید SAMBANOVA_API_KEY تنظیم نشده`),
         ]);
         t+=results.join("\n")+"\n";
-      }else t+="\nبرای تست زنده و مستقل هر چهار مسیر: /model test";
+      }else t+="\nبرای تست زنده و مستقل هر سه مسیر: /model test";
       return send(env,chatId,t);
     }
 
@@ -1718,9 +1711,6 @@ async function handleCommand(env, chatId, text, msgId) {
 // ==================== توابع کمکی ====================
 
 // KayaAI uses only the confirmed DeepSeek model; other providers are fallback routes.
-const SAMBANOVA_API_URL = "https://api.sambanova.ai/v1/chat/completions";
-const SAMBANOVA_MODEL_DEFAULT = "GLM-5.3";
-const SAMBANOVA_PROBE_TIMEOUT_MS = 45000;
 const GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_MODEL_DEFAULT = "qwen/qwen3.8-27b";
 const WORKERS_AI_MODEL_DEFAULT = "@cf/qwen/qwen3.8-27b";
@@ -1770,7 +1760,7 @@ async function callAI(env, messages, opts = {}) {
   const trace = opts.trace || {};
   delete trace.usage; delete trace.primary; delete trace.fallback; delete trace.provider; delete trace.route;
   try {
-    const deadline=Number(opts.deadline_ms)||started+Math.max(15000,Math.min(60000,(Number(opts.timeout_ms)||12000)*4));
+    const deadline=Number(opts.deadline_ms)||started+Math.max(15000,Math.min(60000,(Number(opts.timeout_ms)||12000)*3));
     const result = await callAIInner(env, messages, { ...opts, trace, deadline_ms:deadline });
     await recordDashboardUsage(env, trace, !isAIError(result), Date.now() - started);
     return result;
@@ -1788,24 +1778,13 @@ async function callAIInner(env, messages, opts = {}) {
   const withinBudget=()=>!opts.deadline_ms||Date.now()+500<opts.deadline_ms;
   const modelRows = await env.DB.prepare("SELECT provider,secret_enc,enabled FROM model_settings").all().catch(()=>({results:[]}));
   const modelConfig = new Map((modelRows.results||[]).map(x=>[x.provider,x]));
-  const deepseekSetting=modelConfig.get("deepseek"), qwenSetting=modelConfig.get("qwen"), groqSetting=modelConfig.get("groq"), sambaSetting=modelConfig.get("sambanova");
+  const deepseekSetting=modelConfig.get("deepseek"), qwenSetting=modelConfig.get("qwen"), groqSetting=modelConfig.get("groq");
   const deepseekKey=deepseekSetting?.secret_enc ? await decryptSecret(env,deepseekSetting.secret_enc).catch(()=>env.KAYA_API_KEY||"") : (env.KAYA_API_KEY||"");
   const groqKey=groqSetting?.secret_enc ? await decryptSecret(env,groqSetting.secret_enc).catch(()=>env.GROQ_API_KEY||"") : (env.GROQ_API_KEY||"");
-  const sambaKey=sambaSetting?.secret_enc ? await decryptSecret(env,sambaSetting.secret_enc).catch(()=>env.SAMBANOVA_API_KEY||"") : (env.SAMBANOVA_API_KEY||"");
   const deepseekEnabled=deepseekSetting?.enabled!==0, qwenEnabled=qwenSetting?.enabled!==0, groqEnabled=groqSetting?.enabled!==0;
-  const sambaReady=!hasImage&&sambaSetting?.enabled!==0&&!!sambaKey;
-  const qwenReady=qwenEnabled&&env.AI&&typeof env.AI.run==="function"&&Date.now()>=primarySkipUntil;
-  const groqReady=groqEnabled&&!!groqKey;
-  // Reserve a share of the existing deadline for configured downstream routes.
-  // If SambaNova is not configured, keep the previous three-route timing.
-  const routeOpts=later=>{
-    if(!sambaReady||!opts.deadline_ms||later<1)return opts;
-    const share=Math.max(1,Math.floor((opts.deadline_ms-Date.now()-500)/(later+1)));
-    return {...opts,timeout_ms:Math.min(Number(opts.timeout_ms)||20000,share)};
-  };
 
-  // Ordered routing: DeepSeek (KayaAI) -> Workers AI/Qwen -> Groq -> SambaNova.
-  // Image requests bypass KayaAI and text-only SambaNova.
+  // Ordered routing: DeepSeek (KayaAI) -> Workers AI/Qwen -> Groq.
+  // Image requests bypass KayaAI and use the vision-capable fallback chain.
   if (withinBudget() && !hasImage && deepseekEnabled && deepseekKey) {
     if (Date.now() < kayaDeepSeekSkipUntil) {
       failures.push("DeepSeek در دوره توقف موقت است");
@@ -1816,7 +1795,7 @@ async function callAIInner(env, messages, opts = {}) {
         url: env.KAYA_API_URL || KAYA_API_URL_DEFAULT,
         key: deepseekKey,
         model
-      }, messages, routeOpts(Number(!!qwenReady)+Number(groqReady)+Number(sambaReady)), 1);
+      }, messages, opts, 1);
       await recordProviderEvent(env,"KayaAI / DeepSeek",model,!isAIError(result),Date.now()-providerStarted,result);
       if (!isAIError(result)) {
         kayaDeepSeekSkipUntil = 0;
@@ -1842,7 +1821,7 @@ async function callAIInner(env, messages, opts = {}) {
       workersError = `${AI_ERR} Workers AI temporarily cooling down after a recent provider failure`;
     } else {
       const providerStarted=Date.now();
-      workersError = await callWorkersAI(env, messages, routeOpts(Number(groqReady)+Number(sambaReady)));
+      workersError = await callWorkersAI(env, messages, opts);
       await recordProviderEvent(env,"Workers AI / Qwen",env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,!isAIError(workersError),Date.now()-providerStarted,workersError);
     }
     if (!isAIError(workersError)) {
@@ -1864,7 +1843,7 @@ async function callAIInner(env, messages, opts = {}) {
   let groqError;
   if (withinBudget() && groqCfg.key) {
     const providerStarted=Date.now();
-    groqError = await callGroq(groqCfg.key, messages, routeOpts(Number(sambaReady)));
+    groqError = await callGroq(groqCfg.key, messages, opts);
     await recordProviderEvent(env,"Groq",groqCfg.model,!isAIError(groqError),Date.now()-providerStarted,groqError);
     if (!isAIError(groqError)) {
       if (opts.trace) {
@@ -1885,31 +1864,8 @@ async function callAIInner(env, messages, opts = {}) {
     failures.push("Groq: غیرفعال است یا کلید GROQ_API_KEY تنظیم نشده");
   }
 
-  // Third fallback: SambaNova (text only, an independent provider/key).
-  if(sambaReady&&withinBudget()){
-    const providerStarted=Date.now();
-    // Last-resort provider may use the actual remaining deadline rather than
-    // the short per-provider timeout used by the earlier routes.
-    const remaining=opts.deadline_ms?Math.max(1,opts.deadline_ms-Date.now()-500):SAMBANOVA_PROBE_TIMEOUT_MS;
-    const result=await callSambaNova(sambaKey,messages,{...opts,timeout_ms:Math.min(remaining,SAMBANOVA_PROBE_TIMEOUT_MS)});
-    await recordProviderEvent(env,"SambaNova",SAMBANOVA_MODEL_DEFAULT,!isAIError(result),Date.now()-providerStarted,result);
-    if(!isAIError(result)){
-      if(opts.trace){
-        opts.trace.primary=SAMBANOVA_MODEL_DEFAULT;
-        opts.trace.provider="SambaNova";
-        opts.trace.route="DeepSeek → Workers AI → Groq → SambaNova";
-        opts.trace.fallback=SAMBANOVA_MODEL_DEFAULT;
-      }
-      await setSetting(env,"fallback_event",JSON.stringify({ts:Date.now(),reason:failures.join(" | ").slice(0,700),provider:"sambanova"})).catch(()=>{});
-      return result;
-    }
-    failures.push("SambaNova: "+cut(result));
-  }else if(!hasImage){
-    failures.push(sambaReady?"SambaNova: بودجه زمانی تمام شد":"SambaNova: غیرفعال است یا کلید SAMBANOVA_API_KEY تنظیم نشده");
-  }
-
   if (opts.trace) {
-    opts.trace.route = hasImage ? "vision fallbacks failed (SambaNova is text-only)" : "DeepSeek → Qwen → Groq → SambaNova (all failed)";
+    opts.trace.route = hasImage ? "vision fallbacks failed" : "DeepSeek → Qwen → Groq (all failed)";
     opts.trace.primary = "unavailable";
   }
   return `${AI_ERR} همه مسیرهای مدل ناموفق بودند: ${failures.join(" | ").slice(0, 900)}`;
@@ -1963,37 +1919,6 @@ async function callGroq(key,messages,opts={}){
   return callProvider({url:GROQ_API_URL,key,model:GROQ_MODEL_DEFAULT,effort:"none",groq:true},messages,opts,1);
 }
 
-async function callSambaNova(key,messages,opts={}){
-  if(messages.some(m=>Array.isArray(m.content)&&m.content.some(p=>p?.type==="image_url"||p?.type==="input_image")))return `${AI_ERR} SambaNova configured model is text-only`;
-  return callProvider({url:SAMBANOVA_API_URL,key,model:SAMBANOVA_MODEL_DEFAULT,effort:"low",samba:true},messages,opts,1);
-}
-
-// Explicitly queued, expiring maintenance probe. Atomic claim prevents duplicate
-// calls even with overlapping Cron invocations; no keys or response text are written.
-// A normal minute tick performs only a settings lookup.
-async function runPendingSambaNovaProbe(env){
-  const pendingKey="ops_sambanova_probe_pending",resultKey="ops_sambanova_probe_result";
-  const raw=await getSetting(env,pendingKey);
-  if(!raw)return;
-  let request=null;
-  try{request=JSON.parse(raw)}catch{}
-  const claim=await env.DB.prepare("DELETE FROM settings WHERE key=? AND value=?").bind(pendingKey,raw).run();
-  if(!(claim.meta?.changes>0))return;
-  if(!request||typeof request.id!=="string"||!/^[a-zA-Z0-9_-]{1,64}$/.test(request.id)||!Number.isFinite(request.expires_at)||request.expires_at<Date.now()||request.expires_at>Date.now()+300000)return;
-  const started=Date.now(),trace={primary:SAMBANOVA_MODEL_DEFAULT};
-  await setSetting(env,resultKey,JSON.stringify({id:request.id,state:"running",started_at:started,model:SAMBANOVA_MODEL_DEFAULT}));
-  const row=await env.DB.prepare("SELECT enabled,secret_enc FROM model_settings WHERE provider='sambanova'").first();
-  const key=row?.secret_enc?await decryptSecret(env,row.secret_enc).catch(()=>env.SAMBANOVA_API_KEY||""):(env.SAMBANOVA_API_KEY||"");
-  let result=row?.enabled===0||!key?`${AI_ERR} provider disabled or key missing`:
-    await callSambaNova(key,[{role:"user",content:"Reply with exactly OK."}],{max_tokens:1024,temperature:0,timeout_ms:SAMBANOVA_PROBE_TIMEOUT_MS,trace});
-  const ok=!isAIError(result),elapsed=Date.now()-started;
-  const http=String(result).match(/HTTP\s+\d{3}/i);
-  const code=ok?null:http?http[0].toUpperCase():/timeout/i.test(result)?"timeout":/completion token limit/i.test(result)?"completion_limit":/disabled|missing/i.test(result)?"disabled":/network/i.test(result)?"network":"provider_error";
-  await recordProviderEvent(env,"SambaNova",SAMBANOVA_MODEL_DEFAULT,ok,elapsed,result);
-  await recordDashboardUsage(env,trace,ok,elapsed);
-  await setSetting(env,resultKey,JSON.stringify({id:request.id,state:"finished",started_at:started,finished_at:Date.now(),latency_ms:elapsed,model:SAMBANOVA_MODEL_DEFAULT,ok,error_code:code}));
-}
-
 async function callProvider(cfg, messages, opts, attempts) {
   let last = "";
   for (let attempt = 0; attempt < attempts; attempt++) {
@@ -2002,8 +1927,7 @@ async function callProvider(cfg, messages, opts, attempts) {
         model: cfg.model,
         messages,
         temperature: opts.temperature ?? 0.7,
-        ...(cfg.groq ? {max_completion_tokens:opts.max_tokens??1500} : {max_tokens:opts.max_tokens??1500}),
-        ...(cfg.samba ? {stream:false} : {})
+        ...(cfg.groq ? {max_completion_tokens:opts.max_tokens??1500} : {max_tokens:opts.max_tokens??1500})
       };
       if (cfg.effort) body.reasoning_effort = cfg.effort;
       if (!cfg.url || !cfg.key || !cfg.model) {
@@ -2011,8 +1935,7 @@ async function callProvider(cfg, messages, opts, attempts) {
         break;
       }
       const ctl = new AbortController();
-      const providerLimit=cfg.samba?SAMBANOVA_PROBE_TIMEOUT_MS:20000;
-      const timeoutMs=Math.max(1,Math.min(providerLimit,Number(opts.timeout_ms)||providerLimit,opts.deadline_ms?opts.deadline_ms-Date.now():providerLimit));
+      const timeoutMs = Math.max(1, Math.min(20000, Number(opts.timeout_ms) || 20000, opts.deadline_ms?opts.deadline_ms-Date.now():20000));
       const timer = setTimeout(() => ctl.abort("provider timeout"), timeoutMs);
       let res, text;
       try {
@@ -2021,10 +1944,10 @@ async function callProvider(cfg, messages, opts, attempts) {
           headers: { Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json" },
           body: JSON.stringify(body),
           signal: ctl.signal,
-          ...((cfg.groq||cfg.samba) ? {redirect:"manual"} : {})
+          ...(cfg.groq ? {redirect:"manual"} : {})
         });
-        if((cfg.groq||cfg.samba) && res.status>=300 && res.status<400){
-          last="HTTP "+res.status+": "+(cfg.samba?"SambaNova":"Groq")+" redirect refused";
+        if(cfg.groq && res.status>=300 && res.status<400){
+          last="HTTP "+res.status+": Groq redirect refused";
           break;
         }
         text = await res.text();
@@ -2218,7 +2141,7 @@ async function backupToGitHub(env, prefix = "") {
     getSetting(env, "persona_active"),
     env.DB.prepare("SELECT role,content,updated_at FROM agent_memories ORDER BY role").all(),
     env.DB.prepare("SELECT name,prompt,schedule,enabled,max_retries FROM automations ORDER BY created_at").all(),
-    env.DB.prepare("SELECT provider,enabled FROM model_settings WHERE provider IN ('deepseek','qwen','groq','sambanova') ORDER BY provider").all()
+    env.DB.prepare("SELECT provider,enabled FROM model_settings WHERE provider IN ('deepseek','qwen','groq') ORDER BY provider").all()
   ]);
   let profiles = {};
   try { profiles = JSON.parse(profilesRaw || "{}") || {}; } catch {}
@@ -2362,7 +2285,7 @@ async function restoreFromGitHub(env) {
       if(Array.isArray(data)){
         for(const item of data){
           const provider=String(item?.provider||"");
-          if(!["deepseek","qwen","groq","sambanova"].includes(provider))continue;
+          if(!["deepseek","qwen","groq"].includes(provider))continue;
           const enabled=item.enabled===0?0:1;
           stmts.push(env.DB.prepare("INSERT INTO model_settings(provider,secret_enc,enabled,updated_at) VALUES(?,NULL,?,?) ON CONFLICT(provider) DO UPDATE SET enabled=excluded.enabled,updated_at=excluded.updated_at").bind(provider,enabled,now));
           result.models++;
@@ -2451,7 +2374,7 @@ async function go(view){
     let r,html="";
     if(view==="models"){
       r=await api("models");
-      html="<section><b>ترتیب ثابت مسیریابی مدل‌ها</b><p>DeepSeek اصلی ← Qwen پشتیبان اول ← Groq پشتیبان دوم ← SambaNova پشتیبان سوم (متن)</p><small>تعویض مدل اصلی و ترتیب مسیریابی از این پنل قفل است؛ فقط کلیدهای جایگزین و فعال/غیرفعال‌سازی مدیریت می‌شوند.</small><p><button data-action='test'>تست زنده مسیر فعال</button></p></section>"+r.items.map(x=>"<section><b>"+esc(x.name)+"</b> · "+esc(x.role)+"<p>مدل: "+esc(x.model)+"<br>وضعیت: "+(x.enabled?(x.keyConfigured?"فعال":"تنظیم‌نشده"):"غیرفعال")+" · کلید: "+(x.keyConfigured?"تنظیم شده":"تنظیم نشده")+" · منبع: "+esc(x.keySource)+"</p>"+(x.id!=="qwen"?"<input type='password' id='model-key-"+x.id+"' autocomplete='new-password' placeholder='کلید جدید (برای تغییر وارد کن)'>":"")+"<label><input type='checkbox' id='model-enabled-"+x.id+"' "+(x.enabled?"checked":"")+"> فعال باشد</label><button data-action='save-model' data-id='"+x.id+"'>ذخیره</button>"+(x.id!=="qwen"?"<button data-action='clear-model-key' data-id='"+x.id+"'>حذف کلید رمزنگاری‌شده</button>":"")+"</section>").join("");
+      html="<section><b>ترتیب ثابت مسیریابی مدل‌ها</b><p>DeepSeek اصلی ← Qwen پشتیبان اول ← Groq پشتیبان دوم</p><small>تعویض مدل اصلی و ترتیب مسیریابی از این پنل قفل است؛ فقط کلیدهای جایگزین و فعال/غیرفعال‌سازی مدیریت می‌شوند.</small><p><button data-action='test'>تست زنده مسیر فعال</button></p></section>"+r.items.map(x=>"<section><b>"+esc(x.name)+"</b> · "+esc(x.role)+"<p>مدل: "+esc(x.model)+"<br>وضعیت: "+(x.enabled?(x.keyConfigured?"فعال":"تنظیم‌نشده"):"غیرفعال")+" · کلید: "+(x.keyConfigured?"تنظیم شده":"تنظیم نشده")+" · منبع: "+esc(x.keySource)+"</p>"+(x.id!=="qwen"?"<input type='password' id='model-key-"+x.id+"' autocomplete='new-password' placeholder='کلید جدید (برای تغییر وارد کن)'>":"")+"<label><input type='checkbox' id='model-enabled-"+x.id+"' "+(x.enabled?"checked":"")+"> فعال باشد</label><button data-action='save-model' data-id='"+x.id+"'>ذخیره</button>"+(x.id!=="qwen"?"<button data-action='clear-model-key' data-id='"+x.id+"'>حذف کلید رمزنگاری‌شده</button>":"")+"</section>").join("");
     }else if(view==="home"){
       r=await api("state");
       html="<section>پیام‌ها: "+r.messages+"<br>حافظه: "+r.memories+"<br>مهارت‌ها: "+r.skills+"<br>سرویس‌ها: "+r.services+
@@ -2839,12 +2762,11 @@ if(m==="GET"&&p==="state"){
 const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));
 const rows=await env.DB.prepare("SELECT provider,secret_enc,enabled FROM model_settings").all().catch(()=>({results:[]}));
 const map=new Map((rows.results||[]).map(x=>[x.provider,x]));
-const ds=map.get("deepseek"),qw=map.get("qwen"),gr=map.get("groq"),sn=map.get("sambanova");
+const ds=map.get("deepseek"),qw=map.get("qwen"),gr=map.get("groq");
 const deepseek=ds?.enabled!==0&&!!(ds?.secret_enc||env.KAYA_API_KEY);
 const qwen=qw?.enabled!==0&&!!(env.AI&&typeof env.AI.run==="function");
 const groq=gr?.enabled!==0&&!!(gr?.secret_enc||env.GROQ_API_KEY);
-const samba=sn?.enabled!==0&&!!(sn?.secret_enc||env.SAMBANOVA_API_KEY);
-return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:env.KAYA_MODEL||KAYA_MODEL_DEFAULT,provider:deepseek?"KayaAI / DeepSeek":"تنظیم‌نشده",fallbacks:[qwen?(env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT):null,groq?GROQ_MODEL_DEFAULT:null,samba?SAMBANOVA_MODEL_DEFAULT:null].filter(Boolean).join(" ← ")||"پیکربندی نشده",features:{"DeepSeek":deepseek,"Workers AI پشتیبان":qwen,"Groq پشتیبان":groq,"SambaNova پشتیبان متن":samba,"بینایی":!!env.AI_VISION,"جستجوی وب":true,"بکاپ GitHub":!!(env.GITHUB_TOKEN&&env.GITHUB_REPO),"رمزنگاری سرویس‌ها":!!env.VAULT_KEY,"مرورگر Cloudflare":!!(await getCredential(env,env.BROWSER_SERVICE||"cloudflare")),"Executor جداگانه":!!(executorBase(env)&&String(env.EXEC_TOKEN||"").length>=16),"نقش‌های کمکی DeepSeek":true,"حافظه مستقل تیم تخصصی":true,"پیشنهاد تغییر کد با تأیید PR":!!env.GITHUB_TOKEN,"بازگردانی نسخه Worker":true,"مدیریت امن کلید مدل‌ها":!!env.VAULT_KEY,"آمار عملکرد و خطا":true,"اتوماسیون زمان‌بندی‌شده":true,"اتوماسیون شبانه و گزارش هفتگی":true}})
+return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:env.KAYA_MODEL||KAYA_MODEL_DEFAULT,provider:deepseek?"KayaAI / DeepSeek":"تنظیم‌نشده",fallbacks:[qwen?(env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT):null,groq?GROQ_MODEL_DEFAULT:null].filter(Boolean).join(" ← ")||"پیکربندی نشده",features:{"DeepSeek":deepseek,"Workers AI پشتیبان":qwen,"Groq پشتیبان":groq,"بینایی":!!env.AI_VISION,"جستجوی وب":true,"بکاپ GitHub":!!(env.GITHUB_TOKEN&&env.GITHUB_REPO),"رمزنگاری سرویس‌ها":!!env.VAULT_KEY,"مرورگر Cloudflare":!!(await getCredential(env,env.BROWSER_SERVICE||"cloudflare")),"Executor جداگانه":!!(executorBase(env)&&String(env.EXEC_TOKEN||"").length>=16),"نقش‌های کمکی DeepSeek":true,"حافظه مستقل تیم تخصصی":true,"پیشنهاد تغییر کد با تأیید PR":!!env.GITHUB_TOKEN,"بازگردانی نسخه Worker":true,"مدیریت امن کلید مدل‌ها":!!env.VAULT_KEY,"آمار عملکرد و خطا":true,"اتوماسیون زمان‌بندی‌شده":true,"اتوماسیون شبانه و گزارش هفتگی":true}})
 }if(m==="GET"&&p==="memories"){const q=String(url.searchParams.get("q")||"").trim().slice(0,100).replace(/[%_]/g,"");const like="%"+q+"%";return dashJSON({items:(await env.DB.prepare("SELECT id,content,category FROM memories WHERE (?='' OR content LIKE ? OR category LIKE ?) ORDER BY id DESC LIMIT 200").bind(q,like,like).all()).results})}
 if(m==="POST"&&p==="memories"){const v=String(b.content||"").trim().slice(0,300),c=String(b.category||"general").trim().slice(0,40)||"general";if(!v)return bad("متن خالی است");await env.DB.prepare("INSERT INTO memories(content,created_at,category) VALUES(?,?,?) ON CONFLICT(content) DO UPDATE SET category=excluded.category").bind(v,Date.now(),c).run();return dashJSON({ok:true})}
 let x=p.match(/^memories\/(\d+)$/);if(m==="POST"&&x){const v=String(b.content||"").trim().slice(0,300),c=String(b.category||"general").trim().slice(0,40)||"general";if(!v)return bad("متن خالی است");await env.DB.prepare("UPDATE memories SET content=?,category=? WHERE id=?").bind(v,c,+x[1]).run();return dashJSON({ok:true})}if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM memories WHERE id=?").bind(+x[1]).run();return dashJSON({ok:true})}
@@ -2862,9 +2784,9 @@ x=p.match(/^automations\/([a-f0-9]+)\/run$/);if(m==="POST"&&x){const r=await env
 x=p.match(/^automations\/([a-f0-9]+)$/);if(m==="POST"&&x){const name=String(b.name||"").trim().slice(0,80),prompt=String(b.prompt||"").trim().slice(0,3000),schedule=String(b.schedule||"").trim(),maxRetries=Math.max(1,Math.min(10,parseInt(b.max_retries,10)||3));const next=nextAutomationRun(schedule,Date.now()-60000,env.TIMEZONE||"UTC");if(!name||!prompt||!next)return bad("نام، دستور و زمان‌بندی معتبر لازم است");const r=await env.DB.prepare("UPDATE automations SET name=?,prompt=?,schedule=?,next_run=?,max_retries=?,retries=0 WHERE id=?").bind(name,prompt,schedule,next,maxRetries,x[1]).run();if(!(r.meta?.changes>0))return bad("اتوماسیون پیدا نشد",404);return dashJSON({ok:true,next_run:next})}
 x=p.match(/^automations\/([a-f0-9]+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM automations WHERE id=?").bind(x[1]).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="usage"){const since=new Date(Date.now()-13*86400000).toISOString().slice(0,10);const rows=(await env.DB.prepare("SELECT day,model,requests,ok,fail,ms_total,ms_max FROM usage_daily WHERE day>=? ORDER BY day DESC,requests DESC LIMIT 80").bind(since).all()).results;const totals=rows.reduce((a,x)=>({requests:a.requests+x.requests,ok:a.ok+x.ok,fail:a.fail+x.fail,ms_total:a.ms_total+x.ms_total}),{requests:0,ok:0,fail:0,ms_total:0});const providers=(await env.DB.prepare("SELECT provider,COUNT(*) requests,SUM(ok) ok,SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) fail,SUM(latency_ms) ms_total,MAX(latency_ms) ms_max FROM provider_events WHERE ts>=? GROUP BY provider ORDER BY requests DESC").bind(Date.now()-14*86400000).all()).results;const providerErrors=(await env.DB.prepare("SELECT provider,error_code,COUNT(*) count FROM provider_events WHERE ts>=? AND ok=0 GROUP BY provider,error_code ORDER BY count DESC LIMIT 20").bind(Date.now()-14*86400000).all()).results;return dashJSON({items:rows,totals,providers,providerErrors})}
-if(m==="GET"&&p==="models"){const rows=await env.DB.prepare("SELECT provider,secret_enc,enabled FROM model_settings").all();const map=new Map((rows.results||[]).map(x=>[x.provider,x]));const item=(id,name,role,model,key)=>{const x=map.get(id);return {id,name,role,model,enabled:x?.enabled!==0,keyConfigured:!!(x?.secret_enc||key),keySource:x?.secret_enc?"vault":key?(id==="qwen"?"binding":"environment"):"missing"}};return dashJSON({locked:true,route:["deepseek","qwen","groq","sambanova"],items:[item("deepseek","DeepSeek / KayaAI","اصلی",env.KAYA_MODEL||KAYA_MODEL_DEFAULT,env.KAYA_API_KEY),item("qwen","Workers AI / Qwen","پشتیبان اول",env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,!!env.AI),item("groq","Groq / Qwen","پشتیبان دوم",GROQ_MODEL_DEFAULT,env.GROQ_API_KEY),item("sambanova","SambaNova / GLM-5.3","پشتیبان سوم (متن)",SAMBANOVA_MODEL_DEFAULT,env.SAMBANOVA_API_KEY)]})}
-x=p.match(/^models\/(deepseek|qwen|groq|sambanova)$/);if(m==="POST"&&x){const provider=x[1],key=typeof b.key==="string"?b.key.trim():"",enabled=b.enabled===undefined?1:(b.enabled?1:0);if(key.length>4096)return bad("کلید بیش از حد طولانی است");if(key&&provider==="qwen")return bad("Qwen از binding داخلی Workers AI استفاده می‌کند و کلید جداگانه ندارد");if(key&&!env.VAULT_KEY)return bad("VAULT_KEY برای رمزنگاری کلید لازم است",503);const current=await env.DB.prepare("SELECT secret_enc FROM model_settings WHERE provider=?").bind(provider).first();let secret=current?.secret_enc||null;if(b.clear_key===true)secret=null;else if(key)secret=await encryptSecret(env,key);await env.DB.prepare("INSERT INTO model_settings(provider,secret_enc,enabled,updated_at) VALUES(?,?,?,?) ON CONFLICT(provider) DO UPDATE SET secret_enc=excluded.secret_enc,enabled=excluded.enabled,updated_at=excluded.updated_at").bind(provider,secret,enabled,Date.now()).run();await audit(env,"model","POST","model_settings/"+provider,200,true);return dashJSON({ok:true,provider,enabled,keyOverrideConfigured:!!secret})}
-x=p.match(/^models\/(deepseek|qwen|groq|sambanova)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM model_settings WHERE provider=?").bind(x[1]).run();await audit(env,"model","DELETE","model_settings/"+x[1],200,true);return dashJSON({ok:true,provider:x[1],note:"تنظیمات رمزنگاری‌شده حذف شد؛ تنظیمات محیطی در صورت وجود دوباره اعمال می‌شوند."})}
+if(m==="GET"&&p==="models"){const rows=await env.DB.prepare("SELECT provider,secret_enc,enabled FROM model_settings").all();const map=new Map((rows.results||[]).map(x=>[x.provider,x]));const item=(id,name,role,model,key)=>{const x=map.get(id);return {id,name,role,model,enabled:x?.enabled!==0,keyConfigured:!!(x?.secret_enc||key),keySource:x?.secret_enc?"vault":key?(id==="qwen"?"binding":"environment"):"missing"}};return dashJSON({locked:true,route:["deepseek","qwen","groq"],items:[item("deepseek","DeepSeek / KayaAI","اصلی",env.KAYA_MODEL||KAYA_MODEL_DEFAULT,env.KAYA_API_KEY),item("qwen","Workers AI / Qwen","پشتیبان اول",env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,!!env.AI),item("groq","Groq / Qwen","پشتیبان دوم",GROQ_MODEL_DEFAULT,env.GROQ_API_KEY)]})}
+x=p.match(/^models\/(deepseek|qwen|groq)$/);if(m==="POST"&&x){const provider=x[1],key=typeof b.key==="string"?b.key.trim():"",enabled=b.enabled===undefined?1:(b.enabled?1:0);if(key.length>4096)return bad("کلید بیش از حد طولانی است");if(key&&provider==="qwen")return bad("Qwen از binding داخلی Workers AI استفاده می‌کند و کلید جداگانه ندارد");if(key&&!env.VAULT_KEY)return bad("VAULT_KEY برای رمزنگاری کلید لازم است",503);const current=await env.DB.prepare("SELECT secret_enc FROM model_settings WHERE provider=?").bind(provider).first();let secret=current?.secret_enc||null;if(b.clear_key===true)secret=null;else if(key)secret=await encryptSecret(env,key);await env.DB.prepare("INSERT INTO model_settings(provider,secret_enc,enabled,updated_at) VALUES(?,?,?,?) ON CONFLICT(provider) DO UPDATE SET secret_enc=excluded.secret_enc,enabled=excluded.enabled,updated_at=excluded.updated_at").bind(provider,secret,enabled,Date.now()).run();await audit(env,"model","POST","model_settings/"+provider,200,true);return dashJSON({ok:true,provider,enabled,keyOverrideConfigured:!!secret})}
+x=p.match(/^models\/(deepseek|qwen|groq)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM model_settings WHERE provider=?").bind(x[1]).run();await audit(env,"model","DELETE","model_settings/"+x[1],200,true);return dashJSON({ok:true,provider:x[1],note:"تنظیمات رمزنگاری‌شده حذف شد؛ تنظیمات محیطی در صورت وجود دوباره اعمال می‌شوند."})}
 if(m==="GET"&&p==="agents"){const [tasks,memories]=await Promise.all([env.DB.prepare("SELECT id,parent_id,role,task,status,result,model,created_at,updated_at FROM agent_tasks ORDER BY created_at DESC LIMIT 50").all(),env.DB.prepare("SELECT role,content,updated_at FROM agent_memories ORDER BY role").all()]);return dashJSON({tasks:tasks.results,memories:memories.results})}
 if(m==="GET"&&p==="improvements")return dashJSON({items:(await env.DB.prepare("SELECT id,title,summary,risk,test_plan,status,pr_url,pr_number,created_at,updated_at FROM improvement_proposals ORDER BY created_at DESC LIMIT 50").all()).results});
 if(m==="GET"&&p==="audit")return dashJSON({items:(await env.DB.prepare("SELECT ts,service,method,url,status,approved FROM audit ORDER BY id DESC LIMIT 50").all()).results});if(m==="POST"&&p==="backup"){const v=await backupToGitHub(env);if(v===false)return bad("GitHub تنظیم نشده",503);return dashJSON({ok:true})}if(m==="POST"&&p==="restore")return dashJSON({ok:true,result:await restoreFromGitHub(env)});if(m==="POST"&&p==="test"){const t=Date.now(),v=await callAI(env,[{role:"user",content:"Reply with exactly OK."}],{max_tokens:1024,temperature:0});return dashJSON({ok:!isAIError(v),text:String(v).slice(0,250),ms:Date.now()-t})}return bad("مسیر پیدا نشد",404)}catch(e){console.error("dashboard api",e);return bad("خطای داخلی",500)}}
