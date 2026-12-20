@@ -1,0 +1,70 @@
+import hashlib
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from trendify_desktop import search, approved_file, read_file, root_check, dpapi, Metrics, LIMIT
+
+class DesktopTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=Path.home() if os.name=="nt" else None)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "shared"
+        self.root.mkdir()
+    def tearDown(self):
+        self.tmp.cleanup()
+    def test_search_and_approval(self):
+        p = self.root / "Report.txt"
+        p.write_bytes(b"sample")
+        items, cache = search(self.root, "report")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["sha256"], hashlib.sha256(b"sample").hexdigest())
+        self.assertEqual(approved_file(self.root, items[0], cache), b"sample")
+        with self.assertRaises(ValueError):
+            approved_file(self.root, dict(items[0], name="other.txt"), cache)
+        p.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            approved_file(self.root, items[0], cache)
+    def test_outside_symlinks_and_hardlinks(self):
+        outside = self.base / "secret.txt"
+        outside.write_text("outside")
+        try:
+            (self.root / "link.txt").symlink_to(outside)
+            (self.root / "escape").symlink_to(self.base, target_is_directory=True)
+        except OSError:
+            self.skipTest("Symlink privilege unavailable")
+        os.link(outside, self.root / "hard.txt")
+        for name in ("link", "secret", "hard"):
+            self.assertEqual(search(self.root, name)[0], [])
+        with self.assertRaises(ValueError):
+            read_file(self.root, outside)
+        with self.assertRaises(ValueError):
+            read_file(self.root, self.root / "link.txt")
+    def test_excludes_sensitive_and_oversized_types(self):
+        for filename in ("test.exe", "test.pem", ".test.txt"):
+            (self.root / filename).write_bytes(b"example")
+        with (self.root / "test.pdf").open("wb") as f:
+            f.truncate(LIMIT + 1)
+        self.assertEqual(search(self.root, "test")[0], [])
+    def test_persian_matching(self):
+        (self.root / "كتاب.pdf").write_bytes(b"example")
+        self.assertEqual(len(search(self.root, "کتاب")[0]), 1)
+    def test_unapproved_key_and_root(self):
+        with self.assertRaises(ValueError):
+            approved_file(self.root, {"key":"fake"}, {})
+        with self.assertRaises(ValueError):
+            root_check(Path(self.root.anchor))
+
+    @unittest.skipUnless(os.name=="nt", "Windows DPAPI and metrics")
+    def test_windows_native_services(self):
+        sample=b"test-only-secret"
+        protected=dpapi(sample)
+        self.assertNotEqual(protected,sample)
+        self.assertEqual(dpapi(protected,decrypt=True),sample)
+        metrics=Metrics().sample(self.root)
+        self.assertIn("ram",metrics)
+        self.assertIn("disk",metrics)
+        self.assertTrue(all(0 <= x <= 100 for x in metrics.values()))
+
+if __name__ == "__main__":
+    unittest.main()

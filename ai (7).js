@@ -145,6 +145,7 @@ export default {
     const u = new URL(request.url);
     if (u.pathname === "/app" || u.pathname === "/app/") return dashboardPage();
     if (u.pathname.startsWith("/api/dashboard/")) return dashboardApi(request, env, u);
+    if (u.pathname.startsWith("/api/desktop/")) return pcApi(request, env, u);
     if (request.method !== "POST") {
       return new Response("Agent is running.", { status: 200 });
     }
@@ -215,6 +216,13 @@ export default {
       const text = String(msg.text || msg.caption || "").trim();
       ctx.waitUntil(typing(env, chatId));
 
+      if (!isImageMsg && !isFileMsg) {
+        const localQuery=pcNaturalFind(text);
+        if(localQuery!==null||/^\/pc_(?:find|status|cancel|disconnect)(?:@\w+)?(?:\s|$)/i.test(text)){
+          if(String(msg.from?.id)!==String(env.OWNER_ID)||msg.chat.type!=="private")return new Response("OK");
+          if(localQuery!==null){await send(env,chatId,await pcFind(env,chatId,localQuery));return new Response("OK");}
+        }
+      }
       if (!isImageMsg && !isFileMsg && text.startsWith("/")) {
         await handleCommand(env, chatId, text, msg.message_id);
         return new Response("OK");
@@ -296,6 +304,7 @@ export default {
         }
         if (!event.cron || event.cron === "0 2 * * *") {
           await ensureSchema(env);
+          await env.DB.prepare("DELETE FROM desktop_jobs WHERE expires_at<=?").bind(Date.now()).run();
           await nightlyMaintenance(env, event.scheduledTime);
           await env.DB.prepare("DELETE FROM processed_updates WHERE created_at < ?")
             .bind(Date.now() - 7 * 86400000).run();
@@ -1477,6 +1486,16 @@ async function handleCommand(env, chatId, text, msgId) {
   const arg = rest.join(" ").trim();
 
   switch (cmd.split("@")[0]) {
+    case "/pc_find":
+      return send(env,chatId,await pcFind(env,chatId,arg));
+    case "/pc_status": {
+      const info=await pcStatus(env);
+      return send(env,chatId,!info.items.length?"دستگاهی متصل نشده؛ /dashboard ← سرویس‌ها":info.items.map(d=>(d.online?"🟢 ":"⚪ ")+d.name+(d.online?" · آنلاین"+(pcMetricText(d.metrics)?" · "+pcMetricText(d.metrics):""):" · آفلاین")+(d.pending?" · درخواست فعال":"")).join("\n"));
+    }
+    case "/pc_cancel":
+      return send(env,chatId,await pcCancel(env)?"درخواست فعال لغو شد.":"درخواست قابل‌لغو وجود ندارد (ارسال شروع‌شده ممکن است کامل شود).");
+    case "/pc_disconnect":
+      return send(env,chatId,await pcDisconnect(env,arg)?"اتصال دستگاه قطع و توکن قبلی باطل شد.":"نمونه: /pc_disconnect office (نام دستگاه)");
     case "/remind": {
       const normalized=arg.replace(/[۰-۹]/g,c=>String("۰۱۲۳۴۵۶۷۸۹".indexOf(c))).replace(/[٠-٩]/g,c=>String("٠١٢٣٤٥٦٧٨٩".indexOf(c)));
       const m=normalized.match(/^(\d+(?:\.\d+)?)\s*(?:m|دقیقه)?\s+(.+)$/i);
@@ -1504,7 +1523,7 @@ async function handleCommand(env, chatId, text, msgId) {
         "/skills لیست اسکیل‌ها\n/memories لیست حافظه\n/persona [متن | reset] شخصیت\n" +
         "/learn متن ← یک دستور/اسکیل مستقیم یاد بده\n/delskill نام ← حذف اسکیل\n/forget شماره ← حذف یک حافظه\n" +
         "/reset پاک کردن تاریخچه گفتگو\n/report گزارش یادگیری هفته\n/quiet و /verbose نمایش یا پنهان کردن پیام «🧠 یاد گرفتم»\n" +
-        "/connect نام آدرس توکن ← اتصال یک سرویس\n/services سرویس‌های متصل\n/disconnect نام ← قطع و حذف توکن\n/audit تاریخچه کارهایی که روی سرویس‌ها کردم\n/dashboard داشبورد مدیریتی امن\n/remind 2 متن ← ثبت مستقیم یادآوری (دقیقه)\n/reminders وضعیت ارسال یادآوری‌ها\n" +
+        "/connect نام آدرس توکن ← اتصال یک سرویس\n/services سرویس‌های متصل\n/disconnect نام ← قطع و حذف توکن\n/audit تاریخچه کارهایی که روی سرویس‌ها کردم\n/dashboard داشبورد مدیریتی امن\n/remind 2 متن ← ثبت مستقیم یادآوری (دقیقه)\n/reminders وضعیت ارسال یادآوری‌ها\n/pc_status وضعیت دستگاه‌ها\n/pc_find office | رزومه جستجوی فایل\n/pc_cancel لغو درخواست فایل\n" +
         "/model وضعیت مدل اصلی و پشتیبان (/model test برای تست زنده)\n/debug آخرین خروجی یادگیری\n/improve تحلیل خطاها و پیشنهاد بهبود با سه نقش موازی\n/rollback بازگردانی Worker به نسخه قبلی با تأیید\n/backup بکاپ فوری گیت‌هاب\n/restore بازگردانی از گیت‌هاب");
 
     case "/skills": {
@@ -2391,7 +2410,9 @@ async function go(view){
         r.items.map(x=>"<div class='item'><b>"+esc(x.name)+"</b> · "+(x.enabled?"فعال":"غیرفعال")+"<p>"+esc(x.instructions)+"</p><button data-action='toggle-skill' data-id='"+encodeURIComponent(x.name)+"'>"+(x.enabled?"غیرفعال‌سازی":"فعال‌سازی")+"</button><button data-action='delete-skill' data-id='"+encodeURIComponent(x.name)+"'>حذف</button></div>").join("")+"</section>";
     }else if(view==="services"){
       r=await api("services");
-      html="<section><input id='service-name' placeholder='نام سرویس'><input id='service-base' placeholder='https://api.example.com'><input id='service-token' type='password' autocomplete='off' placeholder='توکن سرویس'><button data-action='add-service'>اتصال رمزنگاری‌شده</button><small>توکن فقط رمزنگاری‌شده ذخیره می‌شود و در فهرست نمایش داده نمی‌شود.</small></section><section>"+
+      const pc=await api("desktop");
+      const desktop="<section><b>دستگاه‌های شخصی · Windows 11</b><p><small>فقط فایل‌های پوشه مجاز؛ ارسال با تأیید مالک در تلگرام.</small></p><input id='pc-name' placeholder='نام دستگاه (مثلاً office)'><button data-action='pc-pair'>اتصال / توکن جدید</button><button data-action='pc-refresh'>به‌روزرسانی وضعیت</button><div id='pc-pair-token'></div>"+pc.items.map(d=>"<div class='item'><b>"+esc(d.name)+"</b> · "+(d.online?"🟢 آنلاین":"⚪ آفلاین")+(d.online?"<p>"+["cpu","ram","disk"].filter(k=>Number.isFinite(d.metrics[k])).map(k=>k.toUpperCase()+": "+esc(d.metrics[k])+"%").join(" · ")+"</p>":"")+(d.pending?"<p>درخواست فعال</p>":"")+"<button data-action='pc-disconnect' data-id='"+encodeURIComponent(d.name)+"'>قطع اتصال</button></div>").join("")+"</section>";
+      html=desktop+"<section><input id='service-name' placeholder='نام سرویس'><input id='service-base' placeholder='https://api.example.com'><input id='service-token' type='password' autocomplete='off' placeholder='توکن سرویس'><button data-action='add-service'>اتصال رمزنگاری‌شده</button><small>توکن فقط رمزنگاری‌شده ذخیره می‌شود و در فهرست نمایش داده نمی‌شود.</small></section><section>"+
         r.items.map(x=>"<div class='item'><b>"+esc(x.name)+"</b> · "+esc(x.base_url)+" <button data-action='delete-service' data-id='"+encodeURIComponent(x.name)+"'>قطع اتصال</button></div>").join("")+"</section>";
     }else if(view==="settings"){
       r=await api("settings");
@@ -2424,6 +2445,9 @@ async function act(action,button){
     else if(action==="toggle-skill"){await api("skills/"+button.dataset.id+"/toggle","POST",{});await go("skills")}
     else if(action==="delete-skill"){await api("skills/"+button.dataset.id,"DELETE");await go("skills")}
     else if(action==="add-service"){await api("services","POST",{name:$("service-name").value,base:$("service-base").value,token:$("service-token").value});await go("services")}
+    else if(action==="pc-pair"){if(!confirm("اگر این نام قبلاً ثبت شده، توکن قبلی و درخواست‌های همان دستگاه باطل می‌شوند. ادامه؟"))return;const p=await api("desktop/pair","POST",{name:$("pc-name").value});await go("services");const box=$("pc-pair-token");if(box){const hint=document.createElement("p");hint.textContent="توکن دستگاه "+p.name+" فقط همین دفعه نمایش داده می‌شود؛ آن را در برنامه ویندوز وارد کن. برای دیگران نفرست.";const field=document.createElement("input");field.readOnly=true;field.value=p.token;field.autocomplete="off";box.append(hint,field);field.select()}}
+    else if(action==="pc-disconnect"){if(!confirm("اتصال کامپیوتر و درخواست‌های باز قطع شوند؟"))return;await api("desktop/"+button.dataset.id,"DELETE");await go("services")}
+    else if(action==="pc-refresh"){await go("services")}
     else if(action==="delete-service"){if(!confirm("اتصال سرویس قطع شود؟"))return;await api("services/"+button.dataset.id,"DELETE");await go("services")}
     else if(action==="save-persona"){await api("persona","POST",{persona:$("persona").value});note("شخصیت ذخیره شد ✓")}
     else if(action==="save-persona-profile"){await api("personas","POST",{name:$("persona-profile-name").value,persona:$("persona-profile-text").value,activate:$("persona-profile-activate").checked});await go("settings");note("پروفایل ذخیره شد ✓")}
@@ -2683,6 +2707,9 @@ async function runDueAutomations(env,scheduledTime) {
 }
 
 async function dashboardApi(req,env,url){const u=await dashAuth(env,req.headers.get("X-Tg-Init")||"");if(!u)return dashJSON({error:"نشست نامعتبر یا منقضی است"},401);if(!env.OWNER_ID||String(u.id)!==String(env.OWNER_ID))return dashJSON({error:"فقط مالک دسترسی دارد"},403);try{await ensureSchema(env)}catch{return dashJSON({error:"دیتابیس در دسترس نیست"},500)}const p=url.pathname.slice("/api/dashboard/".length),m=req.method;if(!["GET","POST","DELETE"].includes(m))return dashJSON({error:"متد پشتیبانی نمی‌شود"},405);let b={};if(m==="POST"){let raw="";try{raw=await readLimitedBody(req,300000)}catch(e){return dashJSON({error:"بدنه نامعتبر یا بیش از حد مجاز"},e?.code==="BODY_TOO_LARGE"?413:400)}if(raw.length>300000)return dashJSON({error:"درخواست بیش از حد بزرگ است"},413);try{b=raw?JSON.parse(raw):{}}catch{return dashJSON({error:"JSON نامعتبر"},400)}}const bad=(e,s=400)=>dashJSON({error:e},s);try{
+if(m==="GET"&&p==="desktop")return dashJSON(await pcStatus(env));
+if(m==="POST"&&p==="desktop/pair"){const r=await pcPair(env,b.name);return pcJson(r,r.error?400:200)}
+if(m==="DELETE"&&p.startsWith("desktop/")){const ok=await pcDisconnect(env,decodeURIComponent(p.slice(8)));return pcJson({ok,...(!ok?{error:"دستگاه پیدا نشد"}:{})},ok?200:404)}
 if(m==="GET"&&p==="planner"){
 const range=["day","week","month"].includes(url.searchParams.get("range"))?url.searchParams.get("range"):"day",bounds=plannerRangeBounds(range,await plannerTimezone(env));
 const start={getTime:()=>bounds.start},end={getTime:()=>bounds.end};
@@ -2783,6 +2810,9 @@ async function ensureSchema(env) {
   if (schemaReady) return;
   const q = (sql) => env.DB.prepare(sql);
   await env.DB.batch([
+    q("CREATE TABLE IF NOT EXISTS desktop_devices (name TEXT PRIMARY KEY,generation TEXT NOT NULL UNIQUE,token_hash TEXT NOT NULL UNIQUE,last_seen INTEGER NOT NULL,metrics TEXT NOT NULL)"),
+    q("CREATE TABLE IF NOT EXISTS desktop_jobs (id TEXT PRIMARY KEY,generation TEXT NOT NULL,state TEXT NOT NULL,query TEXT NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,candidates TEXT,selection TEXT)"),
+    q("CREATE INDEX IF NOT EXISTS idx_desktop_jobs_generation ON desktop_jobs(generation,state,expires_at)"),
     q("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT, role TEXT, content TEXT, created_at INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT UNIQUE, created_at INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS skills (name TEXT PRIMARY KEY, instructions TEXT, updated_at INTEGER)"),
@@ -3070,6 +3100,7 @@ async function handleCallback(env, cq) {
     chat_id: chatId, message_id: cq.message.message_id, reply_markup: { inline_keyboard: [] }
   }).catch(() => {});
 
+  if(act==="pc")return pcApprove(env,cq);
   if (!["ap","rj"].includes(act)||!id) return;
   const row = await env.DB.prepare("SELECT * FROM pending WHERE id = ? AND chat_id = ?").bind(id,chatId).first();
   if (!row || Date.now() - row.created_at > PENDING_TTL) {
@@ -3592,4 +3623,170 @@ async function toolEditFile(env, chatId, t, sentFiles) {
   if (!ok) return "ارسال فایل ویرایش‌شده در تلگرام ناموفق بود.";
   sentFiles.push(text.trim().slice(0, 5000));
   return `${edits.length} ویرایش اعمال شد و فایل کامل «${name}» (${text.length} کاراکتر) برای کاربر ارسال شد. حالا فقط یک توضیح کوتاه از تغییرها بده و کد را تکرار نکن.`;
+}
+// ==================== Desktop file bridge (owner-only, read-only) ====================
+const PC_MAX_BYTES = 8 * 1024 * 1024;
+const PC_TTL = 5 * 60000;
+const PC_ONLINE = 60 * 1000;
+const PC_ACTIVE = "('queued_search','scanning','ready','queued_upload','uploading','sending')";
+const PC_EXTENSIONS = /\.(pdf|docx?|xlsx?|pptx?|txt|csv|md|rtf|odt|ods|odp|png|jpe?g|webp|gif|mp3|wav|mp4|mov)$/i;
+const PC_ID = /^[a-f0-9-]{36}$/;
+const PC_HEX = /^[a-f0-9]{64}$/;
+const pcJson = (data,status=200) => Response.json(data,{status,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
+function pcRandom(){return Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("")}
+async function pcHash(bytes){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("")}
+const PC_NAME=/^[\p{L}\p{N}_-]{1,32}$/u;
+function pcMetrics(m){
+  const v={}; for(const k of ["cpu","ram","disk"])if(typeof m?.[k]==="number"&&Number.isFinite(m[k])&&m[k]>=0&&m[k]<=100)v[k]=Math.round(m[k]);
+  return v;
+}
+function pcMetricText(m){return ["cpu","ram","disk"].filter(k=>Number.isFinite(m?.[k])).map(k=>({cpu:"CPU",ram:"RAM",disk:"Disk"}[k])+": "+m[k]+"%").join(" · ")}
+async function pcStatus(env){
+  const now=Date.now();
+  await env.DB.prepare("DELETE FROM desktop_jobs WHERE expires_at<=?").bind(now).run();
+  const rows=(await env.DB.prepare("SELECT d.name,d.last_seen,d.metrics,(SELECT state FROM desktop_jobs j WHERE j.generation=d.generation AND j.state IN "+PC_ACTIVE+" ORDER BY created_at DESC LIMIT 1) AS pending FROM desktop_devices d ORDER BY d.name").all()).results;
+  return {items:rows.map(r=>({name:r.name,online:r.last_seen>0&&now-r.last_seen<PC_ONLINE,lastSeen:r.last_seen||null,pending:r.pending||null,metrics:pcMetrics(JSON.parse(r.metrics||"{}"))}))};
+}
+async function pcPair(env,name){
+  name=String(name||"").trim().toLowerCase();
+  if(!PC_NAME.test(name))return {error:"نام دستگاه باید ۱ تا ۳۲ حرف، عدد، خط تیره یا زیرخط باشد."};
+  const token=pcRandom(),generation=crypto.randomUUID(),hash=await pcHash(new TextEncoder().encode(token));
+  // Add up to five independently revocable devices. Re-pairing invalidates only this name.
+  const result=await env.DB.batch([
+    env.DB.prepare("DELETE FROM desktop_jobs WHERE generation IN (SELECT generation FROM desktop_devices WHERE name=?)").bind(name),
+    env.DB.prepare("INSERT INTO desktop_devices(name,generation,token_hash,last_seen,metrics) SELECT ?,?,?,0,'{}' WHERE (SELECT count(*) FROM desktop_devices)<5 OR EXISTS(SELECT 1 FROM desktop_devices WHERE name=?) ON CONFLICT(name) DO UPDATE SET generation=excluded.generation,token_hash=excluded.token_hash,last_seen=0,metrics='{}'").bind(name,generation,hash,name)
+  ]);
+  return result[1].meta?.changes?{token,name}:{error:"حداکثر پنج دستگاه مجاز است."};
+}
+async function pcDisconnect(env,name){
+  name=String(name||"").trim().toLowerCase();
+  if(!PC_NAME.test(name))return false;
+  const result=await env.DB.batch([env.DB.prepare("DELETE FROM desktop_jobs WHERE generation IN (SELECT generation FROM desktop_devices WHERE name=?)").bind(name),env.DB.prepare("DELETE FROM desktop_devices WHERE name=?").bind(name)]);
+  return !!result[1].meta?.changes;
+}
+async function pcCancel(env){
+  const r=await env.DB.prepare("DELETE FROM desktop_jobs WHERE state IN ('queued_search','scanning','ready','queued_upload','uploading')").run();
+  return !!r.meta?.changes;
+}
+function pcNaturalFind(text){
+  const s=String(text).trim();
+  if(!/(?:پیدا\s*کن|جستجو\s*کن)/u.test(s)||!/(?:بفرست|ارسال\s*کن)/u.test(s))return null;
+  // Only explicit file-search-and-send requests; never process file contents or model output.
+  const m=s.match(/^(?:(?:لطفاً|لطفا)\s+)?(?:فایل\s+)?(.+?)(?:\s+(?:را|رو))?\s+(?:(?:از|توی|در|روی)\s+(?:کامپیوتر|سیستم|لپ\s*تاپ)(?:م| شخصی(?:‌ام| ام)?)?\s+)?(?:پیدا\s*کن|جستجو\s*کن)\s*(?:و\s*)?(?:برام\s*|برای\s*من\s*)?(?:بفرست|ارسال\s*کن)[.!؟?\s]*$/u);
+  if(!m||!(/^\s*(?:(?:لطفاً|لطفا)\s+)?فایل\s/u.test(s)||/(?:کامپیوتر|سیستم|لپ\s*تاپ)/u.test(s)))return null;
+  return m[1].replace(/(?:\u200cام|‌ام)$/u,"").trim();
+}
+async function pcFind(env,chatId,query){
+  if(!env.OWNER_ID||String(chatId)!==String(env.OWNER_ID))return "دسترسی مجاز نیست.";
+  let name="",raw=String(query||"").trim();
+  if(raw.includes("|")){const n=raw.indexOf("|");name=raw.slice(0,n).trim().toLowerCase();raw=raw.slice(n+1).trim();}
+  query=raw.slice(0,160);
+  if(!query||/[\x00-\x1f]/.test(query)||query==="*"||query==="."||(name&&!PC_NAME.test(name)))return "نمونه: /pc_find office | رزومه یا /pc_find رزومه";
+  const now=Date.now();
+  const devices=(await env.DB.prepare("SELECT name,generation,last_seen FROM desktop_devices ORDER BY name").all()).results;
+  if(!devices.length)return "کامپیوتر متصل نشده است. /dashboard ← سرویس‌ها ← اتصال دستگاه";
+  const online=devices.filter(d=>d.last_seen>0&&now-d.last_seen<PC_ONLINE);
+  if(!name&&online.length>1)return "چند دستگاه آنلاین هستند؛ نام دستگاه را مشخص کن: /pc_find نام | عبارت\n"+online.map(d=>d.name).join("، ");
+  const device=name?devices.find(d=>d.name===name):online[0];
+  if(!device||!device.last_seen||now-device.last_seen>=PC_ONLINE)return "دستگاه موردنظر آفلاین است یا نام آن درست نیست. /pc_status";
+  await env.DB.prepare("DELETE FROM desktop_jobs WHERE expires_at<=?").bind(now).run();
+  const r=await env.DB.prepare("INSERT INTO desktop_jobs(id,generation,state,query,created_at,expires_at) SELECT ?,?,'queued_search',?,?,? WHERE EXISTS(SELECT 1 FROM desktop_devices WHERE generation=?) AND NOT EXISTS(SELECT 1 FROM desktop_jobs WHERE generation=? AND state IN "+PC_ACTIVE+")").bind(crypto.randomUUID(),device.generation,query,now,now+PC_TTL,device.generation,device.generation).run();
+  return r.meta?.changes?"🔎 جستجو در «"+device.name+"» ثبت شد. پس از یافتن فایل، گزینه ارسال را انتخاب کن.":"یک درخواست در حال انجام است. /pc_status یا /pc_cancel";
+}
+async function pcApprove(env,cq){
+  const chat=String(cq.message.chat.id);
+  if(chat!==String(env.OWNER_ID)||String(cq.from?.id)!==chat||cq.message.chat.type!=="private")return;
+  const [,id,index]=String(cq.data).split(":");
+  if(!PC_ID.test(id||"")||!/^([0-4]|x)$/.test(index||""))return;
+  const now=Date.now();
+  const row=await env.DB.prepare("SELECT * FROM desktop_jobs WHERE id=? AND state='ready' AND expires_at>? AND generation IN (SELECT generation FROM desktop_devices)").bind(id,now).first();
+  if(!row)return send(env,chat,"درخواست ارسال فایل منقضی شده یا قبلاً انتخاب شده است.");
+  if(index==="x"){await env.DB.prepare("DELETE FROM desktop_jobs WHERE id=? AND state='ready'").bind(id).run();return send(env,chat,"ارسال فایل لغو شد.");}
+  const selected=JSON.parse(row.candidates||"[]")[Number(index)];
+  if(!selected)return send(env,chat,"فایل انتخاب‌شده معتبر نیست.");
+  const r=await env.DB.prepare("UPDATE desktop_jobs SET state='queued_upload',selection=?,candidates=NULL WHERE id=? AND state='ready' AND expires_at>? AND generation IN (SELECT generation FROM desktop_devices)").bind(JSON.stringify(selected),id,now).run();
+  if(!r.meta?.changes)return send(env,chat,"این درخواست دیگر فعال نیست.");
+  return send(env,chat,"✅ ارسال «"+selected.name+"» تأیید شد. منتظر دریافت فایل از کامپیوتر باش.");
+}
+async function pcReadBytes(req,size){
+  const declared=req.headers.get("Content-Length");
+  if(declared!==null&&Number(declared)!==size)throw Error("size mismatch");
+  if(!req.body||size<1||size>PC_MAX_BYTES)throw Error("bad size");
+  const reader=req.body.getReader(),out=new Uint8Array(size);let offset=0;
+  try{while(true){const {done,value}=await reader.read();if(done)break;if(offset+value.byteLength>size){await reader.cancel();throw Error("too large")}out.set(value,offset);offset+=value.byteLength}}
+  finally{reader.releaseLock()}
+  if(offset!==size)throw Error("size mismatch");
+  return out;
+}
+function pcCandidateValid(c){
+  return c&&typeof c==="object"&&PC_HEX.test(c.key||"")&&PC_HEX.test(c.sha256||"")&&typeof c.name==="string"&&c.name.length<=180&&c.name.length>0&&!/[\\/:*?"<>|\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(c.name)&&PC_EXTENSIONS.test(c.name)&&Number.isInteger(c.size)&&c.size>0&&c.size<=PC_MAX_BYTES;
+}
+async function pcApi(req,env,u){
+  if(req.method!=="POST")return pcJson({error:"method not allowed"},405);
+  if(!env.OWNER_ID)return pcJson({error:"disabled"},503);
+  const token=(req.headers.get("Authorization")||"").match(/^Bearer ([a-f0-9]{64})$/);
+  if(!token)return pcJson({error:"unauthorized"},401);
+  try{
+    // No schema creation, Telegram auth, admin endpoints, or arbitrary destinations here.
+    const hash=await pcHash(new TextEncoder().encode(token[1]));
+    const dev=await env.DB.prepare("SELECT generation,name FROM desktop_devices WHERE token_hash=?").bind(hash).first();
+    if(!dev)return pcJson({error:"unauthorized"},401);
+    const generation=dev.generation,now=Date.now(),path=u.pathname.slice("/api/desktop/".length);
+    const authenticated=()=>env.DB.prepare("SELECT name FROM desktop_devices WHERE generation=? AND token_hash=?").bind(generation,hash).first();
+    if(path==="poll"){
+      let metrics={};
+      try{const raw=await readLimitedBody(req,2048);if(raw)metrics=pcMetrics(JSON.parse(raw)?.metrics)}catch{return pcJson({error:"invalid heartbeat"},400)}
+      const beat=await env.DB.prepare("UPDATE desktop_devices SET last_seen=?,metrics=? WHERE generation=? AND token_hash=?").bind(now,JSON.stringify(metrics),generation,hash).run();
+      if(!beat.meta?.changes)return pcJson({error:"revoked"},401);
+      await env.DB.prepare("DELETE FROM desktop_jobs WHERE generation=? AND expires_at<=?").bind(generation,now).run();
+      const row=await env.DB.prepare("SELECT id,state,query,selection FROM desktop_jobs WHERE generation=? AND expires_at>? AND state IN ('queued_search','queued_upload') ORDER BY created_at LIMIT 1").bind(generation,now).first();
+      if(!row)return pcJson({job:null});
+      const search=row.state==="queued_search";
+      const claim=await env.DB.prepare("UPDATE desktop_jobs SET state=? WHERE id=? AND generation=? AND state=? AND expires_at>? AND generation IN (SELECT generation FROM desktop_devices)").bind(search?"scanning":"uploading",row.id,generation,row.state,now).run();
+      if(!claim.meta?.changes)return pcJson({job:null});
+      return pcJson({job:{id:row.id,action:search?"search":"upload",...(search?{query:row.query}:{selection:JSON.parse(row.selection)})}});
+    }
+    const route=/^(result|upload|fail)\/([a-f0-9-]{36})$/.exec(path);
+    if(!route)return pcJson({error:"not found"},404);
+    const [,action,id]=route;
+    const row=await env.DB.prepare("SELECT * FROM desktop_jobs WHERE id=? AND generation=? AND expires_at>? AND generation IN (SELECT generation FROM desktop_devices)").bind(id,generation,now).first();
+    if(!row)return pcJson({error:"expired or canceled"},409);
+    if(action==="result"){
+      if(row.state!=="scanning")return pcJson({error:"not scanning"},409);
+      let data;try{data=JSON.parse(await readLimitedBody(req,16000))}catch{return pcJson({error:"invalid result"},400)}
+      if(!Array.isArray(data?.items)||data.items.length>5||!data.items.every(pcCandidateValid)||new Set(data.items.map(x=>x.key)).size!==data.items.length)return pcJson({error:"invalid file metadata"},400);
+      const items=data.items.map(({key,name,size,sha256})=>({key,name,size,sha256}));
+      const r=await env.DB.prepare("UPDATE desktop_jobs SET state=?,candidates=?,query='' WHERE id=? AND generation=? AND state='scanning' AND expires_at>? AND generation IN (SELECT generation FROM desktop_devices)").bind(items.length?"ready":"empty",JSON.stringify(items),id,generation,Date.now()).run();
+      if(!r.meta?.changes||!await authenticated())return pcJson({error:"canceled"},409);
+      if(!items.length){await send(env,env.OWNER_ID,"فایل مطابق درخواست در پوشه مجاز پیدا نشد (حداکثر ۸ مگابایت و انواع فایل پشتیبانی‌شده).");return pcJson({ok:true})}
+      const text="📂 فایل‌های پیدا شده روی "+dev.name+":\n"+items.map((c,i)=>" "+(i+1)+". "+c.name+" — "+Math.ceil(c.size/1024)+" KB").join("\n")+"\n\nبرای ارسال، شماره فایل را انتخاب کن (۵ دقیقه اعتبار از زمان جستجو).";
+      const keyboard=items.map((_,i)=>[{text:"ارسال فایل "+(i+1),callback_data:"pc:"+id+":"+i}]);
+      keyboard.push([{text:"لغو",callback_data:"pc:"+id+":x"}]);
+      await send(env,env.OWNER_ID,text,{inline_keyboard:keyboard});
+      return pcJson({ok:true});
+    }
+    if(action==="fail"){
+      const r=await env.DB.prepare("UPDATE desktop_jobs SET state='failed',query='',candidates=NULL,selection=NULL WHERE id=? AND generation=? AND state IN ('scanning','uploading') AND generation IN (SELECT generation FROM desktop_devices)").bind(id,generation).run();
+      if(!r.meta?.changes||!await authenticated())return pcJson({error:"canceled"},409);
+      await send(env,env.OWNER_ID,"درخواست کامپیوتر انجام نشد؛ فایل شاید تغییر کرده، دیگر قابل‌خواندن نیست یا از پوشه خارج شده است. دوباره جستجو کن.");
+      return pcJson({ok:true});
+    }
+    if(row.state!=="uploading"||!row.selection)return pcJson({error:"not approved"},409);
+    const selected=JSON.parse(row.selection);
+    if(!pcCandidateValid(selected))return pcJson({error:"invalid selection"},409);
+    if(req.headers.get("Content-Type")!=="application/octet-stream")return pcJson({error:"invalid content type"},415);
+    let bytes;try{bytes=await pcReadBytes(req,selected.size)}catch{return pcJson({error:"size mismatch"},400)}
+    if(!constantTimeEqual(await pcHash(bytes),selected.sha256))return pcJson({error:"file changed"},409);
+    const claim=await env.DB.prepare("UPDATE desktop_jobs SET state='sending' WHERE id=? AND generation=? AND state='uploading' AND expires_at>? AND generation IN (SELECT generation FROM desktop_devices)").bind(id,generation,Date.now()).run();
+    if(!claim.meta?.changes||!await authenticated())return pcJson({error:"canceled"},409);
+    let sent=false;
+    try{
+      const form=new FormData();form.append("chat_id",String(env.OWNER_ID));form.append("caption","فایل تأییدشده از کامپیوتر شخصی");form.append("document",new Blob([bytes],{type:"application/octet-stream"}),selected.name);
+      const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),25000);
+      try{const res=await fetch("https://api.telegram.org/bot"+env.TELEGRAM_TOKEN+"/sendDocument",{method:"POST",body:form,signal:ctl.signal});sent=res.ok&&(await res.json().catch(()=>null))?.ok===true}finally{clearTimeout(timer)}
+    }catch{}
+    await env.DB.prepare("UPDATE desktop_jobs SET state=?,query='',candidates=NULL,selection=NULL WHERE id=? AND generation=? AND state='sending'").bind(sent?"sent":"failed",id,generation).run();
+    if(!sent&&await authenticated())await send(env,env.OWNER_ID,"ارسال فایل به تلگرام تأیید نشد. قبل از تلاش مجدد بررسی کن فایل نرسیده باشد.").catch(()=>{});
+    return pcJson({ok:sent},sent?200:502);
+  }catch(e){console.error("desktop bridge request failed");return pcJson({error:"desktop unavailable"},503)}
 }

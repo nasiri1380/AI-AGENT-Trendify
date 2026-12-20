@@ -15,7 +15,10 @@ function makeEnv({fail=false,oldSchema=false}={}){
   let failure=fail;
   const telegram=async (url,options)=>{
     if(!String(url).includes("api.telegram.org"))throw Error("Unexpected network");
-    calls.push(JSON.parse(options.body));
+    if(options.body instanceof FormData){
+      const document=options.body.get("document");
+      calls.push({method:"sendDocument",chat_id:options.body.get("chat_id"),name:document.name,bytes:Array.from(new Uint8Array(await document.arrayBuffer()))});
+    }else calls.push(JSON.parse(options.body));
     return Response.json(failure?{ok:false,description:"synthetic delivery error"}:{ok:true,result:{message_id:42}},{status:failure?503:200});
   };
   const context=vm.createContext({URL,URLSearchParams,Request,Response,Headers,Blob,FormData,AbortController,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,DataView,crypto:webcrypto,btoa,atob,setTimeout,clearTimeout,console,Intl,Date:TestDate,JSON,Map,Set,Math,Number,String,Object,RegExp,Promise,Error,TypeError,parseInt,isNaN,fetch:telegram,DecompressionStream});
@@ -327,4 +330,106 @@ test("hidden Mini App views retain authenticated backend data and reminder deliv
   for(const path of ["automations","agents","improvements"]){assert.equal((await api(path)).status,200)}
   await t.context.createPlannerReminder(t.env,{title:"reminder preserved",in_minutes:1},"123");
   t.tick(60000);await t.context.runDuePlannerReminders(t.env,t.now());assert.ok(select(t.sql)[0].sent_at);
+});
+
+function pcRequest(t,token,path,body={},binary=false){
+  const req=new Request("https://test.example/api/desktop/"+path,{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":binary?"application/octet-stream":"application/json"},body:binary?body:JSON.stringify(body)});
+  return t.context.__worker.fetch(req,t.env,{waitUntil(){}});
+}
+async function pcPoll(t,token){return (await (await pcRequest(t,token,"poll",{metrics:{ram:40,cpu:20,disk:50,invalid:"ignored"}})).json()).job}
+async function pcReady(t,token,name="office"){
+  assert.match(await t.context.pcFind(t.env,"123",name+" | report"),/ثبت شد/);
+  const job=await pcPoll(t,token);
+  assert.equal(job.action,"search");
+  const bytes=new TextEncoder().encode("test file");
+  const c={name:"report.txt",size:bytes.length,key:"a".repeat(64),sha256:await t.context.pcHash(bytes)};
+  return {job,bytes,c};
+}
+test("Desktop: read-only authenticated end-to-end search, approval and exact file delivery",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const {token}=await t.context.pcPair(t.env,"office");
+  assert.match(token,/^[a-f0-9]{64}$/);
+  assert.notEqual(t.sql.prepare("SELECT token_hash FROM desktop_devices").get().token_hash,token);
+  assert.match(await t.context.pcFind(t.env,"123","report"),/آفلاین/);
+  assert.equal(await pcPoll(t,token),null);
+  const state=await t.context.pcStatus(t.env);
+  assert.equal(state.items[0].online,true);assert.equal(state.items[0].metrics.ram,40);
+  const {job,bytes,c}=await pcReady(t,token);
+  assert.equal((await pcRequest(t,token,"upload/"+job.id,bytes,true)).status,409);
+  assert.equal((await pcRequest(t,token,"result/"+job.id,{items:[{...c,name:"../../secret.txt"}]})).status,400);
+  assert.equal((await pcRequest(t,token,"result/"+job.id,{items:[c]})).status,200);
+  assert.equal(await pcPoll(t,token),null);
+  const cq={message:{chat:{id:123,type:"private"}},from:{id:123},data:"pc:"+job.id+":0"};
+  await t.context.pcApprove(t.env,{...cq,from:{id:999}});
+  assert.equal(await pcPoll(t,token),null);
+  await Promise.all([t.context.pcApprove(t.env,cq),t.context.pcApprove(t.env,cq)]);
+  const up=await pcPoll(t,token);assert.equal(up.action,"upload");assert.equal(up.selection.name,c.name);
+  const modified=bytes.slice();modified[0]^=1;
+  assert.equal((await pcRequest(t,token,"upload/"+job.id,modified,true)).status,409);
+  assert.equal((await pcRequest(t,token,"upload/"+job.id,new Uint8Array(bytes.length+1),true)).status,400);
+  const responses=await Promise.all([pcRequest(t,token,"upload/"+job.id,bytes,true),pcRequest(t,token,"upload/"+job.id,bytes,true)]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
+  const files=t.calls.filter(x=>x.method==="sendDocument");assert.equal(files.length,1);
+  assert.deepEqual(files[0].bytes,Array.from(bytes));assert.equal(files[0].chat_id,"123");
+  const final=t.sql.prepare("SELECT state,query,candidates,selection FROM desktop_jobs").get();
+  assert.equal(final.state,"sent");assert.equal(final.query,"");assert.equal(final.selection,null);
+});
+test("Desktop: multiple devices are isolated, revocable, and expire without sending",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  assert.ok((await t.context.pcPair(t.env,"../../bad")).error);
+  const a=(await t.context.pcPair(t.env,"a")).token,b=(await t.context.pcPair(t.env,"b")).token;
+  await pcPoll(t,a);await pcPoll(t,b);
+  assert.match(await t.context.pcFind(t.env,"123","report"),/چند دستگاه/);
+  const {job,c,bytes}=await pcReady(t,a,"a");
+  assert.equal(await pcPoll(t,b),null);
+  assert.equal((await pcRequest(t,b,"result/"+job.id,{items:[c]})).status,409);
+  assert.equal((await pcRequest(t,"f".repeat(64),"poll")).status,401);
+  const next=(await t.context.pcPair(t.env,"a")).token;
+  assert.equal((await pcRequest(t,a,"poll")).status,401);
+  assert.equal((await pcRequest(t,next,"result/"+job.id,{items:[c]})).status,409);
+  await pcPoll(t,next);
+  const j2=await pcReady(t,next,"a");
+  t.tick(300001);
+  assert.equal((await pcRequest(t,next,"result/"+j2.job.id,{items:[j2.c]})).status,409);
+  assert.equal(await t.context.pcDisconnect(t.env,"a"),true);
+  assert.equal((await pcRequest(t,next,"poll")).status,401);
+  assert.equal((await pcRequest(t,b,"poll")).status,200);
+  assert.equal(t.calls.filter(x=>x.method==="sendDocument").length,0);
+});
+test("Desktop: canceled work and malformed requests cannot upload",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const {token}=await t.context.pcPair(t.env,"office");await pcPoll(t,token);
+  const {job,c,bytes}=await pcReady(t,token);
+  await pcRequest(t,token,"result/"+job.id,{items:[c]});
+  await t.context.pcApprove(t.env,{message:{chat:{id:123,type:"private"}},from:{id:123},data:"pc:"+job.id+":0"});
+  await pcPoll(t,token);
+  assert.equal(await t.context.pcCancel(t.env),true);
+  assert.equal((await pcRequest(t,token,"upload/"+job.id,bytes,true)).status,409);
+  assert.equal((await t.context.__worker.fetch(new Request("https://test.example/api/desktop/poll",{method:"POST"}),{OWNER_ID:"123"},{waitUntil(){}})).status,401);
+  assert.equal(t.calls.filter(x=>x.method==="sendDocument").length,0);
+});
+test("Desktop: Persian file request parser avoids model-generated action",()=>{
+  const t=makeEnv();
+  assert.equal(t.context.pcNaturalFind("فایل رزومه‌ام رو پیدا کن و بفرست"),"رزومه");
+  assert.equal(t.context.pcNaturalFind("فایل report.pdf از سیستمم پیدا کن و برام بفرست"),"report.pdf");
+  assert.equal(t.context.pcNaturalFind("یک فایل اکسل بساز و بفرست"),null);
+});
+test("Desktop: only the signed owner dashboard may pair and only status data is returned",async()=>{
+  const t=makeEnv();
+  async function api(user,path,method="GET",body){
+    const url="https://worker.example/api/dashboard/"+path;
+    const params=new URLSearchParams({auth_date:String(Math.floor(t.now()/1000)),user:JSON.stringify({id:user,first_name:"Test"})});
+    const data=[...params.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>k+"="+v).join("\n");
+    const hmacKey=await t.context.dashSign(new TextEncoder().encode("WebAppData"),t.env.TELEGRAM_TOKEN);
+    params.set("hash",Array.from(new Uint8Array(await t.context.dashSign(hmacKey,data)),x=>x.toString(16).padStart(2,"0")).join(""));
+    return t.context.__worker.fetch(new Request(url,{method,headers:{"X-Tg-Init":params.toString(),"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),t.env,{waitUntil(){}});
+  }
+  assert.equal((await api(999,"desktop/pair","POST",{name:"intruder"})).status,403);
+  const r=await api(123,"desktop/pair","POST",{name:"office"});assert.equal(r.status,200);
+  const {token}=await r.json();assert.match(token,/^[a-f0-9]{64}$/);
+  assert.equal(r.headers.get("cache-control"),"no-store");
+  const status=await (await api(123,"desktop")).text();
+  assert.ok(status.includes("office"));assert.ok(!status.includes(token));assert.ok(!status.includes("token_hash"));
+  assert.equal((await api(123,"desktop/office","DELETE")).status,200);
+  assert.equal((await pcRequest(t,token,"poll")).status,401);
 });
