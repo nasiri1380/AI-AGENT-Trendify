@@ -1112,3 +1112,27 @@ test("cancelled durable planner jobs cannot write after a model response arrives
   await t.context.runDurableJob(t.env,"123",id);
   assert.equal((await t.context.getDurableJob(t.env,"123",id)).status,"cancelled");assert.equal(t.sql.prepare("SELECT count(*) n FROM planner_events").get().n,0);
 });
+test("verified weekday is computed by calendar; a hallucinated model weekday cannot reach the user",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);let n=0;
+  const request="بدون بررسی برنامه شخصی من تاریخ ۱۴۰۵/۱۰/۰۵ را به میلادی و روز هفته تبدیل کن و ۹۰ دقیقه مطالعه را تحلیل کن";
+  t.context.callAI=async(env,messages)=>{
+    const input=JSON.parse(messages[1].content);assert.equal(input.verified_dates[0].weekday_fa,"شنبه");assert.equal(input.verified_dates[0].gregorian,"2026-12-26");
+    if(++n===1)return JSON.stringify({type:"answer",answer:"۱۴۰۵/۱۰/۰۵ برابر با 2026-12-26 و روز جمعه است. صبح جمعه درس بخوان."});
+    assert.match(input.format_error,/Wrong weekday|incorrect weekday/);return JSON.stringify({type:"answer",answer:"برای سه درس مساوی، هر درس ۳۰ دقیقه زمان دارد."});
+  };
+  const result=await t.context.handlePlannerRequest(t.env,"123",request);assert.match(result,/شنبه، ۱۴۰۵\/۱۰\/۰۵ = 2026-12-26/);assert.match(result,/۳۰ دقیقه/);assert.doesNotMatch(result,/جمعه/);assert.equal(n,2);
+});
+test("actual route validator rejects a contradictory weekday and tries the next model",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.KAYA_API_KEY="fake-deepseek";
+  t.context.fetch=async()=>answer(JSON.stringify({type:"answer",answer:"۱۴۰۵/۱۰/۰۵ روز جمعه است."}));
+  t.env.AI={run:async()=>({response:JSON.stringify({type:"answer",answer:"سه بازه ۳۰ دقیقه‌ای."})})};
+  const dates=t.context.plannerVerifiedDates("۱۴۰۵/۱۰/۰۵","Asia/Tehran",t.now()),trace={};
+  const result=await t.context.callAI(t.env,[{role:"user",content:"synthetic calendar"}],{planner_compact:true,planner_protocol:true,planner_verified_dates:dates,planner_strict_date_answer:true,task_kind:"planning",trace});
+  assert.equal(trace.used,"qwen");assert.match(result,/۳۰ دقیقه/);
+});
+test("adaptive planner cannot create an event on the wrong explicitly requested Jalali date",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  t.context.callAI=async()=>JSON.stringify({type:"execute",operations:[{action:"create_events",items:[{title:"درس",start_at:"1405/10/06 10:00",end_at:"1405/10/06 11:00"}]}]});
+  const result=await t.context.handlePlannerRequest(t.env,"123","برای روز ۱۴۰۵/۱۰/۰۵ بر اساس برنامه ام یک ساعت آزاد مطالعه پیدا کن و ثبت کن");
+  assert.match(result,/تاریخ پیشنهادی مدل/);assert.equal(t.sql.prepare("SELECT count(*) n FROM planner_events").get().n,0);
+});
