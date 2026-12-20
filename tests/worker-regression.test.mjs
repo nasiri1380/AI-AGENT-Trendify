@@ -882,3 +882,112 @@ test("manual proactive check is owner-authenticated, read-only, rate-limited, an
   t.tick(190000);assert.equal((await (await api("proactive")).json()).heartbeat.status,"stale");
   const url="https://worker.example/api/dashboard/proactive/check";assert.equal((await t.context.dashboardApi(new Request(url,{method:"POST",body:"{}"}),t.env,new URL(url))).status,401);
 });
+
+test("synthetic Saturday schedule matching multiline Persian format registers all five routines without any AI request",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const request="این رو در برنامه من ثبت کن شنبه ها برنامه به این صورت هست :\n\nاستراحت :۳ الی ۷ صبح\nکلاس نمونه :۸:۳۰ الی ۱۲\nکار نمونه :۱۲:۳۰ الی ۱۴\nکار نمونه : ۱۷ الی ۱۹:۳۰\nمطالعه نمونه : ۲۰ الی ۲۳:۵۹";
+  const result=await t.context.handlePlannerRequest(t.env,"123",request);
+  assert.match(result,/5 فعالیت ثابت هفتگی ذخیره شد/);
+  const rows=t.sql.prepare("SELECT title,weekday,start_minute,duration_minutes FROM planner_routines ORDER BY start_minute").all();
+  assert.deepEqual(rows.map(r=>[r.title,r.weekday,r.start_minute,r.duration_minutes]),[["استراحت",6,180,240],["کلاس نمونه",6,510,210],["کار نمونه",6,750,90],["کار نمونه",6,1020,150],["مطالعه نمونه",6,1200,239]]);
+  const again=await t.context.handlePlannerRequest(t.env,"123",request);assert.match(again,/5 مورد از قبل ثبت/);assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM planner_routines").get().n,5);
+  const far=await t.context.handlePlannerRequest(t.env,"123","برنامه از ۱۴۰۵/۱۱/۰۱ تا ۱۴۰۵/۱۱/۱۲ رو بده");
+  assert.match(far,/مطالعه نمونه/);assert.match(far,/تکرار ثابت/);assert.equal(t.calls.length,0);
+});
+test("multi-day routines, invalid line and overlapping batch never partially register",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const bad=await t.context.handlePlannerRequest(t.env,"123","این برنامه هفتگی را ثبت کن\nشنبه‌ها:\nخواب: 02:00 تا 08:00\nمطالعه ساعت نامعلوم");
+  assert.match(bad,/چیزی تغییر نکرد/);assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM planner_routines").get().n,0);
+  const good=await t.context.handlePlannerRequest(t.env,"123","برنامه هفتگی ثبت کن\nشنبه:\nکار: 10:00 تا 12:00\nدوشنبه:\nتمرین: 18:00 تا 19:00");
+  assert.match(good,/2 فعالیت ثابت/);
+  const conflict=await t.context.handlePlannerRequest(t.env,"123","برنامه شنبه ها ثبت کن\nجلسه: 11:00 تا 13:00\nمطالعه: 20:00 تا 21:00");
+  assert.match(conflict,/تداخل/);assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM planner_routines").get().n,2);
+});
+test("Jalali dates validate, inclusive range, Tehran week starts Saturday",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  assert.equal(t.context.plannerDateLiteral("۱۴۰۵/۱۰/۰۵"),"2026-12-26");
+  assert.equal(t.context.plannerDateLiteral("۱۴۰۵/۰۷/۳۱"),null);
+  assert.equal(t.context.plannerDateLiteral("2026-02-30"),null);
+  const b=t.context.plannerTextBounds("از ۱۴۰۵/۱۰/۰۵ تا ۱۴۰۵/۱۰/۱۲","Asia/Tehran",t.now());
+  assert.equal(b.start,Date.parse("2026-12-25T20:30:00Z"));assert.equal(b.end,Date.parse("2027-01-02T20:30:00Z"));
+  assert.equal(t.context.plannerTextBounds("این هفته","Asia/Tehran",t.now()).startKey,"2026-12-19");
+});
+test("single and bulk calendar registrations, projection blocks future conflicts",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  assert.match(await t.context.handlePlannerRequest(t.env,"123","فردا از ۱۴:۰۰ تا ۱۵:۰۰ ملاقات را ثبت کن"),/1 فعالیت ثبت شد/);
+  assert.equal(t.sql.prepare("SELECT title FROM planner_events").get().title,"ملاقات");
+  assert.match(await t.context.handlePlannerRequest(t.env,"123","برنامه فردا ثبت کن\nورزش: 08 تا 09\nناهار: 12 تا 13"),/2 فعالیت ثبت شد/);
+  const routine=await t.context.handlePlannerRequest(t.env,"123","شنبه‌ها برنامه ثبت کن\nکلاس: 10:00 تا 11:00");
+  assert.match(routine,/1 فعالیت ثابت/);
+  const blocked=await t.context.handlePlannerRequest(t.env,"123","برنامه ۱۴۰۵/۱۱/۰۳ ثبت کن\nملاقات: 10:30 تا 11:30");
+  assert.match(blocked,/تداخل/);
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM planner_events WHERE source='telegram'").get().n,3);
+});
+test("PDF arbitrary range creates valid local Persian PDF and sends Telegram multipart without executor or AI",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  await t.context.handlePlannerRequest(t.env,"123","شنبه ها برنامه ثبت کن\nمطالعه: 20:00 تا 23:59");
+  let file=null;t.context.fetch=async(url,options)=>{
+    assert.match(String(url),/api\.telegram\.org.*sendDocument/);
+    file=options.body.get("document");return Response.json({ok:true,result:{message_id:99}});
+  };
+  const result=await t.context.handlePlannerRequest(t.env,"123","PDF برنامه از ۱۴۰۵/۱۰/۰۵ تا ۱۴۰۵/۱۱/۰۵ رو بده");
+  assert.match(result,/فایل PDF شامل 5 فعالیت/);assert.ok(file);assert.equal(file.type,"application/pdf");
+  const bytes=new Uint8Array(await file.arrayBuffer());const pdf=new TextDecoder().decode(bytes);assert.ok(pdf.startsWith("%PDF-1.4"));assert.match(pdf,/\/FontFile2 6 0 R/);assert.match(pdf,/%%EOF/);
+  const offset=Number(pdf.match(/startxref\n(\d+)/)[1]);assert.equal(pdf.slice(offset,offset+4),"xref");
+  if(process.env.PLANNER_TEST_PDF){const {writeFile}=await import("node:fs/promises");await writeFile(process.env.PLANNER_TEST_PDF,bytes)}
+});
+test("routine cancellation preserves history, prevents virtual occurrences and cancels future materialized ones",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  await t.context.handlePlannerRequest(t.env,"123","شنبه ها برنامه ثبت کن\nکلاس: 10:00 تا 11:00");
+  const id=t.sql.prepare("SELECT id FROM planner_routines").get().id;
+  const result=await t.context.handlePlannerRequest(t.env,"123","برنامه ثابت "+id+" را لغو کن");
+  assert.match(result,/متوقف/);assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM planner_events WHERE status='scheduled'").get().n,0);
+  const far=await t.context.handlePlannerRequest(t.env,"123","برنامه از ۱۴۰۵/۱۱/۰۱ تا ۱۴۰۵/۱۱/۱۲ رو بده");assert.match(far,/ثبت نشده/);
+});
+test("absolute reminder, simple availability and direct read do not call any AI",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const reminder=await t.context.handlePlannerRequest(t.env,"123","فردا ساعت ۰۹:۰۰ یادآوری کن جلسه دارم");
+  assert.match(reminder,/ثبت شد/);
+  assert.equal(t.sql.prepare("SELECT remind_at FROM planner_reminders").get().remind_at,Date.parse("2026-12-21T05:30:00Z"));
+  assert.match(await t.context.handlePlannerRequest(t.env,"123","فردا یک ساعت وقت آزاد پیدا کن"),/زمان‌های آزاد/);
+  assert.equal(t.calls.length,0);
+});
+test("natural-language named Persian dates, weekday ranges and clock filters work locally",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const b=t.context.plannerTextBounds("PDF برنامه از ۵ تا ۱۲ دی","Asia/Tehran",t.now());assert.equal(b.startKey,"2026-12-26");assert.equal(b.endKey,"2027-01-02");
+  const d=t.context.plannerTextBounds("برنامه شنبه تا سه شنبه","Asia/Tehran",t.now());assert.equal(d.startKey,"2026-12-26");assert.equal(d.endKey,"2026-12-29");
+  const intent=t.context.plannerDirectIntent("برنامه فردا از ساعت 08:00 تا 10:00","list","Asia/Tehran",t.now());
+  assert.equal(intent.bounds.end-intent.bounds.start,7200000);
+});
+test("compact planner interpreter uses one bounded call and cannot execute an unrelated mutation",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);let n=0;
+  t.context.callAI=async(env,messages,opts)=>{n++;assert.equal(messages.length,2);assert.ok(messages[0].content.length<2500);assert.ok(opts.planner_compact);return JSON.stringify({action:"create_routines",items:[{title:"ورزش",weekday:6,start_time:"11:00",duration_minutes:45}]})};
+  assert.match(await t.context.handlePlannerRequest(t.env,"123","هر شنبه ورزش به مدت ۴۵ دقیقه ساعت ۱۱ در برنامه ثبت کن"),/1 فعالیت ثابت/);
+  assert.equal(n,1);
+  t.context.callAI=async()=>JSON.stringify({action:"delete_routine",id:"not-authorized"});
+  assert.match(await t.context.handlePlannerRequest(t.env,"123","PDF برنامه بازه زمانی موردنظر را بده"),/چیزی تغییر نکرد/);
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM planner_routines WHERE enabled=1").get().n,1);
+});
+test("cancel a projected occurrence far in the future without stopping the recurring template",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  await t.context.handlePlannerRequest(t.env,"123","برنامه شنبه ها ثبت کن\nکلاس: 10 تا 11");
+  const b=t.context.plannerTextBounds("۱۴۰۵/۱۱/۰۳","Asia/Tehran",t.now());const [event]=await t.context.plannerTimeline(t.env,b.start,b.end,"Asia/Tehran",t.now());assert.ok(event.projected);
+  const reply=await t.context.handlePlannerRequest(t.env,"123","قرار "+event.id+" را لغو کن");assert.match(reply,/فقط نوبت/);
+  const [cancelled]=await t.context.plannerTimeline(t.env,b.start,b.end,"Asia/Tehran",t.now());assert.equal(cancelled.status,"cancelled");
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM planner_routines WHERE enabled=1").get().n,1);
+});
+test("Telegram webhook and live-chat job use independent planner path",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.WEBHOOK_SECRET="synthetic-secret";
+  const text="شنبه ها برنامه ثبت کن\nآموزش: 07:00 تا 08:00";
+  const payload={update_id:991,message:{message_id:991,chat:{id:123},from:{id:123},text}};
+  const req=()=>new Request("https://worker.example/",{method:"POST",headers:{"content-type":"application/json","x-telegram-bot-api-secret-token":"synthetic-secret"},body:JSON.stringify(payload)});
+  const ctx={waitUntil(p){p.catch(()=>{})}};
+  assert.equal((await t.context.__worker.fetch(req(),t.env,ctx)).status,200);
+  assert.equal((await t.context.__worker.fetch(req(),t.env,ctx)).status,200);
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM planner_routines").get().n,1);
+  assert.ok(t.calls.some(x=>String(x.text).includes("فعالیت ثابت هفتگی ذخیره شد")));
+  const id="chat-planner-test-01";
+  await t.context.createDurableJob(t.env,"123","برنامه شنبه ها ثبت کن\nتمرین: 09:00 تا 10:00",{id,kind:"chat",notify:false});
+  await t.context.runDurableJob(t.env,"123",id);const job=await t.context.getDurableJob(t.env,"123",id);assert.equal(job.status,"done");assert.match(job.result,/فعالیت ثابت/);
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM planner_routines").get().n,2);
+});
