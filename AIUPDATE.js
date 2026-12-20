@@ -1930,13 +1930,13 @@ async function getProjectHealth(env){
   return checks;
 }
 const HEALTH_LABEL={ok:"سالم",not_configured:"تنظیم نشده",no_runs:"اجرای CI موجود نیست",ci_pending:"CI در حال اجرا",ci_other:"وضعیت CI نامشخص",ci_failure:"CI ناموفق",ci_timed_out:"CI زمان‌بر و ناموفق",ci_cancelled:"CI لغو شده",ci_action_required:"CI نیازمند اقدام",check_deployment_or_cron:"انتشار یا زمان‌بندی نیازمند بررسی",unavailable:"اتصال قابل بررسی نیست",degraded:"چند درخواست متوالی ناموفق",quiet:"نمونه کافی نیست"};
-function healthLabel(s){return HEALTH_LABEL[s]||(/^http_\d+$/.test(s)?"پاسخ HTTP "+s.slice(5):"نامشخص")}
+function healthLabel(s){return s==="http_403"?"HTTP 403 — مجوز یا دسترسی کافی نیست":HEALTH_LABEL[s]||(/^http_\d+$/.test(s)?"پاسخ HTTP "+s.slice(5):"نامشخص")}
 function healthIssue(s){return !["ok","not_configured","no_runs","ci_pending","ci_other","quiet"].includes(s)}
-async function monitorProactiveHealth(env,cfg,now,day){
+async function monitorProactiveHealth(env,cfg,now,day,{force=false,notify=true}={}){
   const checks={};
-  if(cfg.projects&&await proactiveSlot(env,"projects:"+Math.floor(now/21600000),now))Object.assign(checks,await getProjectHealth(env));
+  if(cfg.projects&&(force||await proactiveSlot(env,"projects:"+Math.floor(now/21600000),now)))Object.assign(checks,await getProjectHealth(env));
   if(cfg.models){
-    if(cfg.probe&&await proactiveSlot(env,"probes:"+Math.floor(now/21600000),now)){
+    if(cfg.probe&&!force&&await proactiveSlot(env,"probes:"+Math.floor(now/21600000),now)){
       const routes=(await loadModelRoutes(env)).filter(x=>x.ready);
       // The probes contain only a synthetic "OK" request, never conversation data.
       await Promise.allSettled(routes.map(r=>probeModelRoute(env,r)));
@@ -1952,7 +1952,7 @@ async function monitorProactiveHealth(env,cfg,now,day){
   for(const [name,status] of Object.entries(checks)){
     const setting="proactive_health:"+name,prev=await getSetting(env,setting);
     if(prev===status)continue;
-    if(healthIssue(status)||healthIssue(prev||"quiet")&&status==="ok"){
+    if(notify&&(healthIssue(status)||healthIssue(prev||"quiet")&&status==="ok")){
       await enqueueProactive(env,"health:"+name+":"+status+":"+day,"health","🛰 "+name.replace("model_","مدل ")+": "+healthLabel(status)+(healthIssue(status)?" — برای جزئیات بخش عملکرد و خطا را ببین.":" — وضعیت بازیابی شد."),now);
     }
     await setSetting(env,setting,status);
@@ -1993,13 +1993,20 @@ async function deliverProactive(env,now=Date.now()){
   try{await send(env,String(env.OWNER_ID),row.text);await env.DB.prepare("UPDATE proactive_outbox SET sent_at=?,claim_until=NULL WHERE id=? AND claim_until=?").bind(Date.now(),row.id,lease).run()}catch{/* retry safely after lease */}
 }
 async function proactiveState(env){
-  const [config,settings,events]=await Promise.all([proactiveConfig(env),env.DB.prepare("SELECT key,value FROM settings WHERE key LIKE 'proactive_health:%' ORDER BY key").all(),env.DB.prepare("SELECT id,kind,created_at,sent_at FROM proactive_outbox ORDER BY created_at DESC LIMIT 12").all()]);
-  return {config,health:(settings.results||[]).map(x=>({name:x.key.slice("proactive_health:".length),status:x.value,label:healthLabel(x.value)})),events:events.results||[]};
+  const [config,settings,events,tickRaw]=await Promise.all([proactiveConfig(env),env.DB.prepare("SELECT key,value FROM settings WHERE key LIKE 'proactive_health:%' ORDER BY key").all(),env.DB.prepare("SELECT id,kind,created_at,sent_at FROM proactive_outbox ORDER BY created_at DESC LIMIT 12").all(),getSetting(env,"planner_reminder_tick")]);
+  const tick=jobJSON(tickRaw,null),last=Number(tick?.finished_at)||0,age=last?Math.max(0,Date.now()-last):null;
+  const heartbeat={status:age===null?"unknown":age<=180000?"ok":"stale",last:last||null,age_ms:age,failed:Number(tick?.failed)||0};
+  return {config,health:(settings.results||[]).map(x=>({name:x.key.slice("proactive_health:".length),status:x.value,label:healthLabel(x.value)})),events:events.results||[],heartbeat};
+}
+async function manualProactiveCheck(env){
+  const now=Date.now(),claimed=await proactiveSlot(env,"manual-health:"+Math.floor(now/60000),now);
+  if(claimed)await monitorProactiveHealth(env,{...await proactiveConfig(env),projects:true,models:true,probe:false},now,new Date(now).toISOString().slice(0,10),{force:true,notify:false});
+  return {checked:claimed,...await proactiveState(env)};
 }
 async function handleProactiveCommand(env,chatId,arg){
   if(["on","off"].includes(arg))await updateProactiveConfig(env,{enabled:arg==="on"});
-  const s=await proactiveState(env);
-  return send(env,chatId,"🔔 دستیار پیش‌دستانه: "+(s.config.enabled?"فعال":"غیرفعال")+"\nبرنامه صبح: "+s.config.morningTime+"\nسکوت: "+s.config.quietStart+" تا "+s.config.quietEnd+"\n"+s.health.map(x=>x.name+": "+x.label).join("\n")+"\n/proactive on | /proactive off\nتنظیم دقیق اعلان‌ها در مینی‌اپ.");
+  const s=arg==="check"?await manualProactiveCheck(env):await proactiveState(env);
+  return send(env,chatId,"🔔 دستیار پیش‌دستانه: "+(s.config.enabled?"فعال":"غیرفعال")+"\nبرنامه صبح: "+s.config.morningTime+"\nسکوت: "+s.config.quietStart+" تا "+s.config.quietEnd+"\n"+s.health.map(x=>x.name+": "+x.label).join("\n")+"\nکرون یادآوری: "+(s.heartbeat.status==="ok"?"فعال":s.heartbeat.status==="stale"?"زمان آخرین اجرا قدیمی است":"نامشخص")+"\n/proactive on | /proactive off | /proactive check\nتنظیم دقیق اعلان‌ها در مینی‌اپ.");
 }
 async function transcribeLiveAudio(env,req){
   const cfg=await getVoiceConfig(env);
@@ -3339,7 +3346,7 @@ function renderTasks(items){
 }
 function renderProactive(r){
   const c=r.config;
-  return "<section><div class='section-head'><h2>دستیار پیش‌دستانه</h2>"+badge(c.enabled?"فعال":"خاموش",c.enabled?"good":"warn")+"</div>"+toggle("pro-enabled","فعال‌سازی اعلان‌های پیش‌دستانه",c.enabled)+toggle("pro-morning","برنامه صبحگاهی",c.morning)+field("ساعت برنامه صبح","pro-time","","time",c.morningTime)+toggle("pro-overdue","پیگیری کارهای عقب‌افتاده",c.overdue)+toggle("pro-models","اعلان اختلال یا بازیابی مدل‌ها",c.models)+toggle("pro-projects","پایش خواندنی GitHub و Cloudflare هر ۶ ساعت",c.projects)+toggle("pro-probe","تست مستقل مدل‌ها هر ۶ ساعت (مصرف سهمیه)",c.probe)+field("شروع سکوت","pro-quiet-start","","time",c.quietStart)+field("پایان سکوت","pro-quiet-end","","time",c.quietEnd)+"<p class='muted'>زمان‌ها از منطقه زمانی برنامه‌ریز استفاده می‌کنند. دوره سکوت شامل یادآوری‌های صریح تو نمی‌شود.</p><div class='actions'>"+button("save-proactive","ذخیره تنظیمات","primary")+"</div></section><section><h2>آخرین وضعیت پایش</h2>"+listContent(r.health,x=>"<div class='item'><div class='item-heading'><b>"+esc(x.name)+"</b>"+badge(x.label,x.status==="ok"?"good":"warn")+"</div></div>","هنوز پایش ثبت نشده است.")+"</section><section><h2>تاریخچه اعلان‌ها</h2>"+listContent(r.events,x=>"<div class='item'><div class='item-heading'><b>"+esc(x.kind==="morning"?"برنامه صبح":x.kind==="overdue"?"عقب‌افتاده":"پایش سلامت")+"</b>"+badge(x.sent_at?"ارسال شد":"در انتظار",x.sent_at?"good":"warn")+"</div><small>"+esc(new Date(x.created_at).toLocaleString("fa-IR"))+"</small></div>","اعلانی ثبت نشده.")+"</section>";
+  return "<section><div class='section-head'><h2>دستیار پیش‌دستانه</h2>"+badge(c.enabled?"فعال":"خاموش",c.enabled?"good":"warn")+"</div>"+toggle("pro-enabled","فعال‌سازی اعلان‌های پیش‌دستانه",c.enabled)+toggle("pro-morning","برنامه صبحگاهی",c.morning)+field("ساعت برنامه صبح","pro-time","","time",c.morningTime)+toggle("pro-overdue","پیگیری کارهای عقب‌افتاده",c.overdue)+toggle("pro-models","اعلان اختلال یا بازیابی مدل‌ها",c.models)+toggle("pro-projects","پایش خواندنی GitHub و Cloudflare هر ۶ ساعت",c.projects)+toggle("pro-probe","تست مستقل مدل‌ها هر ۶ ساعت (مصرف سهمیه)",c.probe)+field("شروع سکوت","pro-quiet-start","","time",c.quietStart)+field("پایان سکوت","pro-quiet-end","","time",c.quietEnd)+"<p class='muted'>زمان‌ها از منطقه زمانی برنامه‌ریز استفاده می‌کنند. دوره سکوت شامل یادآوری‌های صریح تو نمی‌شود.</p><div class='actions'>"+button("save-proactive","ذخیره تنظیمات","primary")+"</div></section><section><div class='section-head'><h2>آخرین وضعیت پایش</h2>"+button("check-proactive","پایش اکنون","primary")+"</div>"+(r.heartbeat?"<div class='item'><div class='item-heading'><b>اجرای کرون یادآوری (مستقل از مجوز API)</b>"+badge(r.heartbeat.status==="ok"?"فعال":r.heartbeat.status==="stale"?"آخرین اجرا قدیمی است":"هنوز ثبت نشده",r.heartbeat.status==="ok"?"good":"warn")+"</div>"+(r.heartbeat.last?"<small>آخرین اجرا: "+esc(new Date(r.heartbeat.last).toLocaleString("fa-IR"))+"</small>":"")+"</div>":"")+listContent(r.health,x=>"<div class='item'><div class='item-heading'><b>"+esc(x.name)+"</b>"+badge(x.label,x.status==="ok"?"good":"warn")+"</div></div>","هنوز پایش ثبت نشده است.")+"</section><section><h2>تاریخچه اعلان‌ها</h2>"+listContent(r.events,x=>"<div class='item'><div class='item-heading'><b>"+esc(x.kind==="morning"?"برنامه صبح":x.kind==="overdue"?"عقب‌افتاده":"پایش سلامت")+"</b>"+badge(x.sent_at?"ارسال شد":"در انتظار",x.sent_at?"good":"warn")+"</div><small>"+esc(new Date(x.created_at).toLocaleString("fa-IR"))+"</small></div>","اعلانی ثبت نشده.")+"</section>";
 }
 function renderExperience(r){
   return "<section><h2>مدل مناسب هر نوع کار</h2><p class='muted'>پیشنهاد از نمونه‌های واقعی ۳۰ روز اخیر؛ ترتیب انتخابی مدل‌ها عوض نمی‌شود. نرخ موفقیت فنی تضمین کیفیت پاسخ نیست.</p>"+listContent(r.recommendations,x=>"<div class='item'><div class='item-heading'><h3>"+esc(kindLabels[x.context]||x.context)+" · "+esc(names[x.model]||x.model)+"</h3>"+badge(number(x.success)+"٪ موفق","good")+"</div><p>"+number(x.samples)+" نمونه · میانگین "+unit(x.avg_ms)+" · "+number(x.likes)+" مفید / "+number(x.dislikes)+" نامفید</p><div class='actions'>"+button("open-models","مدیریت مدل‌ها")+"</div></div>","پس از حداقل سه نمونه در هر نوع کار، پیشنهاد نمایش داده می‌شود.")+"</section><section><h2>تجربه ابزار و مدل</h2>"+listContent(r.items,x=>"<div class='item'><div class='item-heading'><b>"+esc(names[x.subject]||x.subject)+" · "+esc(kindLabels[x.context]||x.context)+"</b>"+badge(number(x.success)+"٪",x.success>=70?"good":"warn")+"</div><p>"+number(x.ok)+" موفق · "+number(x.fail)+" ناموفق · "+unit(x.avg_ms)+"</p><progress max='"+Math.max(1,x.total)+"' value='"+Math.max(0,x.ok)+"'></progress></div>","با استفاده از ایجنت، آمار بدون ذخیره متن درخواست جمع‌آوری می‌شود.")+"</section>";
@@ -3496,6 +3503,7 @@ async function act(action,btn){
       await api("jobs/"+id+"/"+mapped[action],"POST",action==="job-like"?{rating:1}:action==="job-dislike"?{rating:-1}:{});
       await reload(origin);done("وضعیت به‌روزرسانی شد");return;
     }
+    if(action==="check-proactive"){const r=await api("proactive/check","POST",{});await reload("proactive");done(r.checked?"پایش خواندنی انجام شد":"پایش همین دقیقه انجام شده است");return;}
     if(action==="save-proactive"){await api("proactive","POST",{enabled:$("pro-enabled").checked,morning:$("pro-morning").checked,overdue:$("pro-overdue").checked,models:$("pro-models").checked,projects:$("pro-projects").checked,probe:$("pro-probe").checked,morningTime:$("pro-time").value,quietStart:$("pro-quiet-start").value,quietEnd:$("pro-quiet-end").value});await reload("proactive");done("تنظیم اعلان‌ها ذخیره شد");return;}
     if(action==="open-models"){await go("models");return}
     if(action==="retry"){await go(origin);return}
@@ -3812,6 +3820,7 @@ if(m==="POST"&&p==="live/speak"){
   return new Response(result.bytes,{headers:{"Content-Type":"audio/mpeg","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
 }
 if(m==="GET"&&p==="proactive")return dashJSON(await proactiveState(env));
+if(m==="POST"&&p==="proactive/check")return dashJSON(await manualProactiveCheck(env));
 if(m==="POST"&&p==="proactive"){try{return dashJSON({ok:true,config:await updateProactiveConfig(env,b)})}catch(e){return bad(e.message)}}
 if(m==="GET"&&p==="experience")return dashJSON(await experienceSummary(env));
 if(m==="GET"&&p==="planner"){
