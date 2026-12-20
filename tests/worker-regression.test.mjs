@@ -991,3 +991,117 @@ test("Telegram webhook and live-chat job use independent planner path",async()=>
   await t.context.runDurableJob(t.env,"123",id);const job=await t.context.getDurableJob(t.env,"123",id);assert.equal(job.status,"done");assert.match(job.result,/فعالیت ثابت/);
   assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM planner_routines").get().n,2);
 });
+
+test("Jalali calendar is available locally, including leap Esfand, weekday and month boundaries",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const now=t.context.plannerCalendarContext("Asia/Tehran",t.now());
+  assert.equal(now.today.jalali,"1405/09/29");assert.equal(now.today.gregorian,"2026-12-20");assert.equal(now.week.gregorian_start,"2026-12-19");
+  assert.equal(t.context.plannerDateLiteral("1403/12/30"),"2025-03-20");
+  assert.equal(t.context.plannerDateLiteral("1404/12/30"),null);
+  const m=await t.context.plannerCalendarData(t.env,{year:1405,month:10},"Asia/Tehran",t.now());assert.equal(m.days.length,30);assert.equal(m.from.jalali,"1405/10/01");assert.equal(m.to.jalali,"1405/10/30");
+  const year=await t.context.plannerCalendarData(t.env,{year:1405},"Asia/Tehran",t.now());assert.equal(year.months.length,12);assert.equal(year.months.reduce((sum,x)=>sum+x.days,0),365);
+  const text=await t.context.handlePlannerRequest(t.env,"123","تقویم دی ۱۴۰۵");assert.match(text,/تقویم دی ۱۴۰۵/);
+  assert.match(await t.context.handlePlannerRequest(t.env,"123","تقویم ۱۴۰۵\/۱۰\/۰۵"),/شنبه/);assert.equal(t.calls.length,0);
+  assert.equal(t.context.plannerTimestamp("۱۴۰۵/۱۰/۰۵ ۰۸:۳۰","Asia/Tehran"),Date.parse("2026-12-26T05:00:00Z"));
+});
+test("novel planner analysis uses live calendar, exact grouped data, and several bounded model turns",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  await t.context.handlePlannerRequest(t.env,"123","برنامه فردا ثبت کن\nمطالعه: 09:00 تا 10:30\nورزش: 17:00 تا 18:00");
+  let n=0;t.context.callAI=async(env,messages,opts)=>{
+    n++;assert.equal(messages.length,2);assert.ok(opts.planner_compact&&opts.planner_protocol);
+    const input=JSON.parse(messages[1].content);assert.equal(input.calendar.today.jalali,"1405/09/29");
+    if(n===1)return JSON.stringify({type:"read",queries:[{action:"events",from:"1405/09/30",to:"1405/09/30",title_contains:"مطالعه"},{action:"free_slots",from:"1405/09/30",to:"1405/09/30",duration_minutes:30,start_time:"08:00",end_time:"12:00"}]});
+    const read=input.observations.at(-1).results;assert.equal(read[0].result.total,1);assert.equal(read[0].result.by_status.scheduled.minutes,90);assert.equal(read[1].result.slots.length,2);
+    return JSON.stringify({type:"answer",answer:"فردا ۹۰ دقیقه مطالعه ثبت شده و دو بازه آزاد صبح داری."});
+  };
+  const result=await t.context.handlePlannerRequest(t.env,"123","برنامه فردا رو تحلیل کن؛ مجموع زمان مطالعه و فرصت‌های آزاد صبح رو بگو");assert.match(result,/۹۰ دقیقه/);assert.match(result,/هیچ تغییری/);assert.equal(n,2);
+  assert.equal(t.sql.prepare("SELECT count(*) n FROM planner_events").get().n,2);
+});
+test("adaptive planning reads available slots, then safely registers a new proposed session with Jalali time",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  await t.context.handlePlannerRequest(t.env,"123","برنامه فردا ثبت کن\nجلسه قبلی: 08:00 تا 09:00");
+  let n=0;t.context.callAI=async(env,messages)=>{
+    const input=JSON.parse(messages[1].content);assert.ok(input.permissions.create);
+    if(++n===1)return JSON.stringify({type:"read",queries:[{action:"free_slots",from:"1405/09/30",to:"1405/09/30",duration_minutes:60,start_time:"08:00",end_time:"12:00"}]});
+    const slot=input.observations.at(-1).results[0].result.slots[0];assert.equal(slot.start,"2026-12-21T09:00:00+03:30");
+    return JSON.stringify({type:"execute",answer:"بازه بعد از جلسه آزاد است.",operations:[{action:"create_events",items:[{title:"درس نمونه",start_at:"1405/09/30 09:00",end_at:"1405/09/30 10:00"}]}]});
+  };
+  const result=await t.context.handlePlannerRequest(t.env,"123","با توجه به برنامه فردا، یک ساعت آزاد برای درس پیدا کن و در برنامه ثبت کن");
+  assert.match(result,/دلیل مدل/);assert.match(result,/1 فعالیت ثبت شد/);assert.equal(t.sql.prepare("SELECT count(*) n FROM planner_events").get().n,2);
+});
+test("analysis-only request cannot become a model write; draft requires single-use owner confirmation",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const op={action:"create_events",items:[{title:"مطالعه نمونه",start_at:"1405/09/30 09:00",end_at:"1405/09/30 10:00"}]};
+  t.context.callAI=async()=>JSON.stringify({type:"execute",operations:[op]});
+  const rejected=await t.context.handlePlannerRequest(t.env,"123","برنامه فردا رو تحلیل کن و فقط پیشنهاد بده، ثبت نکن");
+  assert.match(rejected,/چیزی تغییر نکرد/);assert.equal(t.sql.prepare("SELECT count(*) n FROM planner_events").get().n,0);
+  t.context.callAI=async()=>JSON.stringify({type:"draft",answer:"پیشنهاد مطالعه",operations:[op]});
+  const draft=await t.context.handlePlannerRequest(t.env,"123","برنامه پیشنهادی مطالعه برای فردا بده");
+  const id=draft.match(/\/plan apply ([a-f0-9]{8})/)[1];assert.equal(t.sql.prepare("SELECT count(*) n FROM planner_events").get().n,0);
+  const wrong=await t.context.handlePlannerRequest(t.env,"999","apply "+id,{force:true});assert.match(wrong,/مالک/);
+  const results=await Promise.all([t.context.handlePlannerRequest(t.env,"123","apply "+id,{force:true}),t.context.handlePlannerRequest(t.env,"123","apply "+id,{force:true})]);
+  assert.equal(results.filter(x=>/1 فعالیت ثبت شد/.test(x)).length,1);assert.equal(t.sql.prepare("SELECT count(*) n FROM planner_events").get().n,1);
+});
+test("complex destructive rescheduling is previewed, no change before explicit approval",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  await t.context.handlePlannerRequest(t.env,"123","برنامه فردا ثبت کن\nکار: 09 تا 10");
+  const original=t.sql.prepare("SELECT id,start_at FROM planner_events").get();
+  t.context.callAI=async()=>JSON.stringify({type:"execute",answer:"وقت عصر آزاد است",operations:[{action:"move_event",id:original.id,start_at:"1405/09/30 15:00"},{action:"export_pdf",from:"1405/09/30",to:"1405/09/30"}]});
+  const preview=await t.context.handlePlannerRequest(t.env,"123","بر اساس برنامه فردا قرار کار رو به عصر منتقل کن و PDF بده");
+  assert.match(preview,/پیش‌نمایش/);assert.equal(t.sql.prepare("SELECT start_at FROM planner_events").get().start_at,original.start_at);
+  const id=preview.match(/\/plan apply ([a-f0-9]{8})/)[1];
+  const rejected=await t.context.handlePlannerRequest(t.env,"123","reject "+id,{force:true});assert.match(rejected,/رد شد/);assert.equal(t.sql.prepare("SELECT start_at FROM planner_events").get().start_at,original.start_at);
+});
+test("planner model outage after actual data read returns real facts and never claims a write",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  await t.context.handlePlannerRequest(t.env,"123","برنامه فردا ثبت کن\nکار: 09 تا 10");
+  let n=0;t.context.callAI=async()=>++n===1?JSON.stringify({type:"read",queries:[{action:"events",from:"1405/09/30",to:"1405/09/30"}]}):"AI_ERROR provider unavailable";
+  const s=await t.context.handlePlannerRequest(t.env,"123","عملکرد برنامه فردا رو تحلیل کن");assert.match(s,/نتوانست تحلیل نهایی/);assert.match(s,/60 دقیقه/);assert.match(s,/چیزی تغییر نکرد/);
+  assert.equal(t.sql.prepare("SELECT count(*) n FROM planner_events").get().n,1);
+});
+test("complex clarification can resume with user-supplied day including the original bounded request",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  let n=0;t.context.callAI=async(env,messages)=>{
+    const input=JSON.parse(messages[1].content);
+    if(++n===1)return JSON.stringify({type:"clarify",question:"کدام روز برای جلسه مناسب است؟"});
+    assert.match(input.previous.request,/جلسه/);assert.ok(input.permissions.create);
+    return JSON.stringify({type:"execute",operations:[{action:"create_events",items:[{title:"جلسه نمونه",start_at:"1405/10/05 11:00",end_at:"1405/10/05 12:00"}]}]});
+  };
+  assert.match(await t.context.handlePlannerRequest(t.env,"123","یه جلسه یک ساعته ساعت ۱۱ برام در برنامه ثبت کن"),/کدام روز/);
+  assert.match(await t.context.handlePlannerRequest(t.env,"123","شنبه"),/1 فعالیت ثبت شد/);
+  assert.equal(t.sql.prepare("SELECT count(*) n FROM planner_events").get().n,1);
+});
+test("planner protocol uses next configured provider when the first returns invalid JSON",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.KAYA_API_KEY="fake-deepseek";t.env.AI={run:async()=>({response:JSON.stringify({type:"answer",answer:"پاسخ آزمایشی معتبر"})})};
+  t.context.fetch=async()=>answer("not a valid planner response");
+  const trace={},res=await t.context.callAI(t.env,[{role:"user",content:"synthetic calendar"}],{planner_compact:true,planner_protocol:true,task_kind:"planning",trace});
+  assert.equal(trace.used,"qwen");assert.match(res,/پاسخ آزمایشی معتبر/);assert.equal(t.sql.prepare("SELECT count(*) n FROM provider_events WHERE ok=0").get().n,1);
+});
+test("Telegram advanced planner requests are checkpointed as durable chat jobs before analysis",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.WEBHOOK_SECRET="synthetic-secret";
+  t.context.callAI=async()=>JSON.stringify({type:"answer",answer:"تحلیل آزمایشی"});
+  const payload={update_id:992,message:{message_id:992,chat:{id:123},from:{id:123},text:"برنامه فردا را تحلیل کن"}};
+  const req=new Request("https://worker.example/",{method:"POST",headers:{"content-type":"application/json","x-telegram-bot-api-secret-token":"synthetic-secret"},body:JSON.stringify(payload)});
+  const work=[];assert.equal((await t.context.__worker.fetch(req,t.env,{waitUntil(p){work.push(p)}})).status,200);
+  await Promise.all(work);const job=await t.context.getDurableJob(t.env,"123","planner-tg-992");assert.equal(job.status,"done");assert.match(job.result,/تحلیل آزمایشی/);
+  assert.ok(t.calls.some(x=>String(x.text).includes("درخواست تحلیلی را دریافت کردم")));assert.ok(t.calls.some(x=>String(x.text).includes("تحلیل آزمایشی")));
+});
+test("complex filtered PDF uses real matching events and model structured execution",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  await t.context.handlePlannerRequest(t.env,"123","برنامه فردا ثبت کن\nدرس نمونه: 09 تا 10\nورزش نمونه: 17 تا 18");
+  let n=0;t.context.callAI=async()=>{n++;return JSON.stringify({type:"execute",operations:[{action:"export_pdf",from:"1405/09/30",to:"1405/09/30",title_contains:"درس"}]})};
+  let file;t.context.fetch=async(url,opt)=>{assert.match(String(url),/sendDocument/);file=opt.body.get("document");return Response.json({ok:true,result:{message_id:10}})};
+  const result=await t.context.handlePlannerRequest(t.env,"123","فقط درس های برنامه فردا را PDF کن");assert.match(result,/شامل 1 فعالیت/);assert.equal(n,1);assert.ok(file);
+});
+test("no-personal-calendar request suppresses automatic and model-requested personal reads",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  await t.context.handlePlannerRequest(t.env,"123","برنامه فردا ثبت کن\nعنوان خصوصی نمونه: 09 تا 10");
+  let n=0;t.context.callAI=async(env,messages)=>{
+    const input=JSON.parse(messages[1].content);assert.equal(input.personal_calendar_access,false);assert.ok(!messages[1].content.includes("عنوان خصوصی نمونه"));
+    if(++n===1)return JSON.stringify({type:"read",queries:[{action:"events",from:"1405/09/30",to:"1405/09/30"},{action:"calendar",date:"1405/10/05",include_events:true}]});
+    const results=input.observations.at(-1).results;assert.match(results[0].error,/not to read/);assert.equal(results[1].result.days[0].weekday_fa,"شنبه");assert.equal(results[1].result.days[0].scheduled,undefined);
+    return JSON.stringify({type:"answer",answer:"در مثال فرضی سه بازه ۳۰ دقیقه‌ای پیشنهاد می‌شود."});
+  };
+  const reply=await t.context.handlePlannerRequest(t.env,"123","بدون بررسی برنامه شخصی من، برای ۹۰ دقیقه مطالعه فرضی چطور زمان را تقسیم کنم؟");
+  assert.match(reply,/سه بازه/);
+});
