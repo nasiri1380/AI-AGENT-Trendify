@@ -405,3 +405,113 @@ test("Bynara rejects redirects and sanitizes upstream and network errors",async(
   t.context.fetch=async()=>{throw Error("synthetic-secret private network error")};
   const network=await t.context.callAI(t.env,messages);assert.match(network,/network: Bynara request failed/);assert.ok(!network.includes("synthetic-secret"));
 });
+
+async function authenticatedModelApi(t){
+  const params=new URLSearchParams({auth_date:String(Math.floor(t.now()/1000)),user:JSON.stringify({id:123,first_name:"Test"})});
+  const data=[...params.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>k+"="+v).join("\n");
+  const hmacKey=await t.context.dashSign(new TextEncoder().encode("WebAppData"),t.env.TELEGRAM_TOKEN);
+  params.set("hash",Array.from(new Uint8Array(await t.context.dashSign(hmacKey,data)),x=>x.toString(16).padStart(2,"0")).join(""));
+  return async(path,method="GET",body)=>{const url="https://worker.example/api/dashboard/"+path;return t.context.dashboardApi(new Request(url,{method,headers:{"X-Tg-Init":params.toString(),"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),t.env,new URL(url))};
+}
+test("manual model selection persists, prioritizes the chosen route and returns to auto",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  Object.assign(t.env,{KAYA_API_KEY:"fake-kaya",GROQ_API_KEY:"fake-groq",BYNARA_API_KEY:"fake-bynara",AI:{run:async()=>{calls.push("qwen");return {response:"Qwen"}}}});
+  const calls=[],api=await authenticatedModelApi(t),input=[{role:"user",content:"test"}];
+  t.context.fetch=async(url)=>{const id=url===groqEndpoint?"groq":url===bynaraEndpoint?"bynara":"deepseek";calls.push(id);return answer(id)};
+  const first=await (await api("models")).json();assert.equal(first.preferred,"auto");assert.equal(first.active,"deepseek");
+  const selected=await (await api("models/preference","POST",{provider:"groq"})).json();
+  assert.equal(selected.preferred,"groq");assert.deepEqual(selected.route,["groq","deepseek","qwen","bynara"]);
+  assert.equal(await t.context.getSetting(t.env,"model_preference"),"groq");
+  const trace={};assert.equal(await t.context.callAI(t.env,input,{trace}),"groq");
+  assert.deepEqual(calls,["groq"]);assert.equal(trace.used,"groq");assert.equal(trace.didFallback,false);
+  const state=await (await api("state")).json();assert.equal(state.active,"groq");assert.equal(state.provider,"Groq / Qwen");
+  assert.equal((await api("models/preference","POST",{provider:"auto"})).status,200);
+  assert.equal(await t.context.callAI(t.env,input),"deepseek");assert.deepEqual(calls,["groq","deepseek"]);
+});
+test("manual model fails over in default order without retrying the selected model",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);Object.assign(t.env,{KAYA_API_KEY:"fake",GROQ_API_KEY:"fake",BYNARA_API_KEY:"fake"});
+  await t.context.setSetting(t.env,"model_preference","bynara");
+  const calls=[],trace={};
+  t.env.AI={run:async()=>{calls.push("qwen");return {response:"Qwen answer"}}};
+  t.context.fetch=async url=>{calls.push(url===bynaraEndpoint?"bynara":url===groqEndpoint?"groq":"deepseek");return Response.json({error:"unavailable"},{status:503})};
+  assert.equal(await t.context.callAI(t.env,[{role:"user",content:"test"}],{trace}),"Qwen answer");
+  assert.deepEqual(calls,["bynara","deepseek","qwen"]);assert.equal(trace.didFallback,true);assert.equal(trace.preferred,"bynara");
+});
+test("manual choice rejects unavailable routes, protects authenticated API and skips text models for images",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  t.env.BYNARA_API_KEY="fake";t.env.GROQ_API_KEY="fake";
+  const api=await authenticatedModelApi(t);
+  assert.equal((await api("models/preference","POST",{provider:"arbitrary"})).status,400);
+  assert.equal((await api("models/preference","POST",{provider:"deepseek"})).status,409);
+  assert.equal((await api("models/preference","POST",{provider:"bynara"})).status,200);
+  const url="https://worker.example/api/dashboard/models/preference";
+  assert.equal((await t.context.dashboardApi(new Request(url,{method:"POST",body:'{"provider":"groq"}'}),t.env,new URL(url))).status,401);
+  let calls=0;t.context.fetch=async target=>{calls++;assert.equal(target,groqEndpoint);return answer("vision")};
+  assert.equal(await t.context.callAI(t.env,[{role:"user",content:[{type:"image_url",image_url:{url:"data:image/png;base64,AAAA"}}]}]),"vision");
+  assert.equal(calls,1);
+  assert.equal((await api("models/bynara","POST",{enabled:false})).status,200);
+  const state=await (await api("models")).json();assert.equal(state.preferred,"bynara");assert.equal(state.active,"groq");assert.deepEqual(state.availableRoute,["groq"]);
+  assert.equal((await api("models/preference","POST",{provider:"bynara"})).status,409);
+  assert.equal(await t.context.callAI(t.env,[{role:"user",content:"test"}]),"vision");
+});
+test("independent model dashboard probe uses only the requested provider",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  t.env.KAYA_API_KEY="fake";t.env.GROQ_API_KEY="fake";t.env.BYNARA_API_KEY="fake";
+  const api=await authenticatedModelApi(t);let calls=0;
+  t.context.fetch=async(url,options)=>{calls++;assert.equal(url,bynaraEndpoint);assert.equal(JSON.parse(options.body).model,bynaraModel);return answer()};
+  const result=await (await api("models/test","POST",{provider:"bynara"})).json();
+  assert.equal(result.ok,true);assert.equal(result.model,bynaraModel);assert.equal(calls,1);
+  assert.equal((await api("models/test","POST",{provider:"qwen"})).status,409);assert.equal(calls,1);
+  assert.equal(await t.context.getSetting(t.env,"model_preference"),null);
+});
+test("Telegram manually switches models and describes the stored preference without changing keys",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.GROQ_API_KEY="fake";
+  await t.context.handleCommand(t.env,"123","/model groq",1234);
+  assert.equal(await t.context.getSetting(t.env,"model_preference"),"groq");assert.match(t.calls.at(-1).text,/حالت: Groq/);
+  await t.context.handleCommand(t.env,"123","/model bynara",1235);
+  assert.equal(await t.context.getSetting(t.env,"model_preference"),"groq");assert.match(t.calls.at(-1).text,/تنظیم نشده/);
+  await t.context.handleCommand(t.env,"123","/model auto",1236);assert.equal(await t.context.getSetting(t.env,"model_preference"),"auto");
+});
+
+test("Mini App client renders all views and switches and tests models through the authenticated API",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);Object.assign(t.env,{KAYA_API_KEY:"fake",GROQ_API_KEY:"fake",VAULT_KEY:"synthetic-vault-secret"});
+  t.context.fetch=async()=>answer();
+  const api=await authenticatedModelApi(t);
+  const page=await t.context.dashboardPage().text();
+  const script=[...page.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(x=>x[1]).find(x=>x.includes("async function go"));
+  const nodes=new Map();
+  const element=()=>({dataset:{},innerHTML:"",textContent:"",hidden:false,disabled:false,isConnected:true,attrs:{},setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]},addEventListener(){},querySelector(){return null}});
+  const views=["home","models","memory","skills","services","settings","audit","usage"].map(view=>({...element(),dataset:{view}}));
+  const ui=vm.createContext({
+    window:{Telegram:{WebApp:{initData:"synthetic",colorScheme:"dark",ready(){},expand(){},onEvent(){},setHeaderColor(){},setBackgroundColor(){}}},scrollTo(){}},
+    document:{documentElement:element(),getElementById(id){if(!nodes.has(id))nodes.set(id,element());return nodes.get(id)},querySelectorAll(){return views}},
+    localStorage:{getItem(){return null},setItem(){}},matchMedia:()=>({matches:false}),
+    setTimeout:()=>1,clearTimeout:()=>{},confirm:()=>true,Intl,Date,JSON,URLSearchParams,encodeURIComponent,decodeURIComponent,
+    fetch:async(path,opts)=>api(path.slice("/api/dashboard/".length),opts.method,opts.body?JSON.parse(opts.body):undefined)
+  });
+  await vm.runInContext(script,ui);
+  const view=nodes.get("view");
+  assert.match(view.innerHTML,/مدل در اولویت/);
+  for(const name of views.map(x=>x.dataset.view)){
+    await vm.runInContext("go("+JSON.stringify(name)+")",ui);
+    assert.ok(view.innerHTML.includes("<h1>"),name);
+    assert.ok(!view.innerHTML.includes("دریافت اطلاعات ناموفق بود"),name);
+  }
+  await vm.runInContext('go("models")',ui);
+  assert.match(view.innerHTML,/data-action='choose-model' data-id='bynara' disabled/);
+  ui.btn={...element(),dataset:{id:"groq"},textContent:"انتخاب مدل"};
+  await vm.runInContext('act("choose-model",btn)',ui);
+  assert.equal(await t.context.getSetting(t.env,"model_preference"),"groq");
+  assert.match(view.innerHTML,/model-card selected/);
+  assert.match(view.innerHTML,/انتخاب دستی/);
+  await vm.runInContext('act("test-model",btn)',ui);
+  assert.match(view.innerHTML,/test-result good/);
+  ui.btn={...element(),dataset:{id:"auto"},textContent:"بازگشت به خودکار"};
+  await vm.runInContext('act("choose-model",btn)',ui);
+  assert.equal(await t.context.getSetting(t.env,"model_preference"),"auto");
+  assert.match(view.innerHTML,/auto-card selected/);
+  assert.match(page,/backdrop-filter:blur/);
+  assert.match(page,/@media\(max-width:520px\)/);
+  assert.match(page,/@media\(prefers-reduced-motion:reduce\)/);
+  assert.equal(vm.runInContext('esc("\x27<")',ui),"&#39;&lt;");
+});
