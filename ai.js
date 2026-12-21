@@ -2193,11 +2193,13 @@ async function toolWebSearch(env, input = {}) {
   try { data = JSON.parse(body); } catch {}
   if (!res.ok || !data) return `خطای جستجو (HTTP ${res.status}): ${String(body || "").slice(0, 350)}`;
 
+  // Keep tool output bounded: raw pages are evidence, not conversation history.
+  const effectiveResults = Math.min(maxResults, 8);
   const lines = [
-    `گزارش جستجوی وب | عمق: ${searchDepth} | موضوع: ${topic} | تعداد نتایج: ${(data.results || []).length}`,
-    data.answer ? `پاسخ اولیه موتور جستجو (نیازمند تطبیق با منابع): ${String(data.answer).slice(0, 2200)}` : ""
+    `گزارش جستجوی وب | عمق: ${searchDepth} | موضوع: ${topic} | تعداد نتایج: ${Math.min((data.results || []).length, effectiveResults)}`,
+    data.answer ? `پاسخ اولیه موتور جستجو (نیازمند تطبیق با منابع): ${String(data.answer).slice(0, 900)}` : ""
   ].filter(Boolean);
-  for (const [index, item] of (data.results || []).slice(0, maxResults).entries()) {
+  for (const [index, item] of (data.results || []).slice(0, effectiveResults).entries()) {
     const url = String(item.url || "");
     let safeUrl = "";
     try {
@@ -2217,7 +2219,7 @@ async function toolWebSearch(env, input = {}) {
     );
   }
   lines.push("\nقواعد تحلیل: نتایج را با هم مقایسه کن؛ قیمت و موجودی را فقط وقتی قطعی بنویس که صفحه منبع صریحاً آن را نشان دهد؛ تاریخ انتشار/به‌روزرسانی را از تاریخ crawl جدا کن؛ منابع تکراری را ادغام کن؛ برای داده‌های متناقض اختلاف را گزارش بده؛ لینک مستقیم هر گزینه را حفظ کن؛ اگر داده‌ای در نتایج نیست، آن را حدس نزن و با read_url یا browse منبع اصلی را باز کن.");
-  return lines.join("\n").slice(0, 42000) || "نتیجه‌ای پیدا نشد.";
+  return lines.join("\n").slice(0, 16000) || "نتیجه‌ای پیدا نشد.";
 }
 
 async function toolReadUrl(inputUrl) {
