@@ -3454,28 +3454,108 @@ async function loadModelRoutes(env){
   const routes=[
     {id:"deepseek",name:"DeepSeek / KayaAI",short:"DeepSeek",provider:"KayaAI",event:"KayaAI / DeepSeek",model:env.KAYA_MODEL||KAYA_MODEL_DEFAULT,envKey:env.KAYA_API_KEY,role:"اصلی",vision:false},
     {id:"qwen",name:"Workers AI / Qwen",short:"Workers AI",provider:"Cloudflare Workers AI",event:"Workers AI / Qwen",model:env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,envKey:!!(env.AI&&typeof env.AI.run==="function"),role:"پشتیبان اول",vision:true},
-    {id:"groq",name:"Groq / Qwen",short:"Groq",provider:"Groq",event:"Groq",model:GROQ_MODEL_DEFAULT,envKey:env.GROQ_API_KEY,role:"پشتیبان دوم",vision:true},
-    {id:"bynara",name:"Bynara / GLM",short:"Bynara",provider:"Bynara",event:"Bynara",model:BYNARA_MODEL_DEFAULT,envKey:env.BYNARA_API_KEY,role:"پشتیبان سوم (متن)",vision:false}
+    {id:"groq",name:"Groq",short:"Groq",provider:"Groq",event:"Groq",model:GROQ_MODEL_DEFAULT,envKey:env.GROQ_API_KEY,role:"پشتیبان دوم",vision:true},
+    {id:"bynara",name:"Bynara Router",short:"Bynara",provider:"Bynara",event:"Bynara",model:BYNARA_MODEL_DEFAULT,envKey:env.BYNARA_API_KEY,role:"پشتیبان سوم",vision:false}
   ];
   return Promise.all(routes.map(async route=>{
     const row=map.get(route.id);
     const override=route.id!=="qwen"&&row?.secret_enc?await decryptSecret(env,row.secret_enc).catch(()=>""):"";
     const key=override||route.envKey||"";
     const enabled=row?.enabled!==0;
-    return {...route,key,enabled,ready:enabled&&!!key,keySource:override?"vault":route.envKey?(route.id==="qwen"?"binding":"environment"):"missing"};
+    const selected=await getSetting(env,"model_selected_"+route.id).catch(()=>null);
+    const model=typeof selected==="string"&&selected.length<=200?selected:route.model;
+    let vision=route.vision;
+    try{
+      const catalog=JSON.parse(await getSetting(env,"model_catalog_"+route.id)||"null");
+      const match=Array.isArray(catalog?.models)?catalog.models.find(x=>x.id===model):null;
+      if(typeof match?.vision==="boolean")vision=match.vision;
+    }catch{}
+    return {...route,model,vision,key,enabled,ready:enabled&&!!key,keySource:override?"vault":route.envKey?(route.id==="qwen"?"binding":"environment"):"missing"};
   }));
+}
+const MODEL_CATALOG_TTL_MS=6*60*60*1000;
+function normalizeProviderModels(payload,defaultVision=false){
+  let rows=Array.isArray(payload)?payload:payload?.data??payload?.models??payload?.result?.data??payload?.result?.models??payload?.result;
+  if(!Array.isArray(rows))return [];
+  const models=[],seen=new Set();
+  for(const item of rows.slice(0,500)){
+    const id=typeof item==="string"?item:String(item?.id||item?.model||item?.name||"").trim();
+    if(!id||id.length>200||seen.has(id))continue;
+    seen.add(id);
+    const modalities=[...(Array.isArray(item?.input_modalities)?item.input_modalities:[]),...(Array.isArray(item?.architecture?.input_modalities)?item.architecture.input_modalities:[]),...(Array.isArray(item?.modalities)?item.modalities:[])].map(x=>String(x).toLowerCase());
+    const vision=typeof item?.vision==="boolean"?item.vision:typeof item?.capabilities?.vision==="boolean"?item.capabilities.vision:modalities.some(x=>x.includes("image"))?true:defaultVision;
+    models.push({id,name:String(item?.name||item?.display_name||id).slice(0,200),vision,contextLength:Number(item?.context_window||item?.context_length||item?.max_input_tokens)||null});
+  }
+  return models.sort((a,b)=>a.id.localeCompare(b.id)).slice(0,250);
+}
+async function requestModelCatalog(url,key,extraHeaders={}){
+  const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort("model catalog timeout"),12000);
+  try{
+    const response=await fetch(url,{method:"GET",redirect:"manual",headers:{Authorization:"Bearer "+key,Accept:"application/json","User-Agent":"telegram-ai-agent",...extraHeaders},signal:ctl.signal});
+    if(!response.ok)throw new Error("HTTP "+response.status);
+    const payload=await response.json();
+    const models=normalizeProviderModels(payload);
+    if(!models.length)throw new Error("empty model list");
+    return models;
+  }finally{clearTimeout(timer)}
+}
+async function refreshProviderModelCatalog(env,provider,force=false){
+  const route=(await loadModelRoutes(env)).find(x=>x.id===provider);
+  if(!route)return {provider,ok:false,error:"ارائه‌دهنده نامعتبر است",models:[]};
+  const cacheKey="model_catalog_"+provider;
+  let cached=null;try{cached=JSON.parse(await getSetting(env,cacheKey)||"null")}catch{}
+  if(!force&&cached?.fetchedAt&&Date.now()-cached.fetchedAt<MODEL_CATALOG_TTL_MS&&Array.isArray(cached.models))return {provider,ok:true,cached:true,models:cached.models};
+  if(!route.ready)return {provider,ok:false,cached:!!cached?.models?.length,error:"اتصال ارائه‌دهنده آماده نیست",models:cached?.models||[{id:route.model,name:route.model,vision:route.vision}]};
+  try{
+    let models=[];
+    if(provider==="groq")models=await requestModelCatalog("https://api.groq.com/openai/v1/models",route.key);
+    else if(provider==="bynara")models=await requestModelCatalog("https://router.bynara.id/v1/models",route.key);
+    else if(provider==="deepseek"){
+      const configured=new URL(env.KAYA_API_URL||KAYA_API_URL_DEFAULT);
+      const path=configured.pathname.replace(/\/chat\/completions\/?$/i,"/models");
+      const candidates=[new URL(path,configured.origin).toString(),new URL("/v1/models",configured.origin).toString()];
+      let last;for(const endpoint of [...new Set(candidates)]){try{models=await requestModelCatalog(endpoint,route.key);break}catch(e){last=e}}
+      if(!models.length)throw last||new Error("catalog unavailable");
+    }else if(provider==="qwen"){
+      const credential=await getCredential(env,"cloudflare");
+      const account=String(env.CF_ACCOUNT_ID||(await getSetting(env,"cf_account_id"))||"");
+      let token=env.CF_API_TOKEN||"",header="Authorization",prefix="Bearer ",base="https://api.cloudflare.com/client/v4";
+      if(credential){
+        const parsed=new URL(credential.base_url);
+        if(parsed.protocol!=="https:"||parsed.hostname!=="api.cloudflare.com")throw new Error("Cloudflare API base is not trusted");
+        base=parsed.origin+parsed.pathname.replace(/\/$/,"");
+        token=await decryptSecret(env,credential.secret_enc);
+        header=credential.header||"Authorization";prefix=credential.prefix??"Bearer ";
+      }
+      if(!token||!account)throw new Error("برای فهرست Workers AI، اتصال Cloudflare با مجوز Workers AI Metadata Read و CF_ACCOUNT_ID لازم است");
+      models=await requestModelCatalog(base+"/accounts/"+encodeURIComponent(account)+"/ai/models",token,{[header]:prefix+token});
+    }
+    if(!models.length)throw new Error("مدلی از ارائه‌دهنده دریافت نشد");
+    await setSetting(env,cacheKey,JSON.stringify({fetchedAt:Date.now(),models,error:""}));
+    return {provider,ok:true,cached:false,models};
+  }catch(error){
+    const safe=String(error?.message||error).slice(0,180);
+    if(cached?.models?.length)return {provider,ok:false,cached:true,error:"به‌روزرسانی ناموفق؛ فهرست قبلی حفظ شد",models:cached.models};
+    return {provider,ok:false,error:safe,models:[{id:route.model,name:route.model,vision:route.vision}]};
+  }
 }
 async function modelSnapshot(env){
   const [routes,preferred]=await Promise.all([loadModelRoutes(env),modelPreference(env)]);
   const route=orderedModels(preferred),availableRoute=route.filter(id=>routes.find(r=>r.id===id)?.ready);
-  return {preferred,route,defaultRoute:MODEL_ORDER,availableRoute,active:availableRoute[0]||null,
-    items:routes.map(r=>({id:r.id,name:r.name,role:r.role,model:r.model,enabled:r.enabled,keyConfigured:!!r.key,keySource:r.keySource,ready:r.ready,vision:r.vision}))};
+  const items=await Promise.all(routes.map(async r=>{
+    let catalog=null;try{catalog=JSON.parse(await getSetting(env,"model_catalog_"+r.id)||"null")}catch{}
+    let models=Array.isArray(catalog?.models)?catalog.models:[];
+    if(!models.some(x=>x.id===r.model))models=[{id:r.model,name:r.model,vision:r.vision},...models];
+    return {id:r.id,name:r.name,role:r.role,model:r.model,models,catalogError:catalog?.error||"",catalogFetchedAt:catalog?.fetchedAt||null,enabled:r.enabled,keyConfigured:!!r.key,keySource:r.keySource,ready:r.ready,vision:r.vision};
+  }));
+  return {preferred,route,defaultRoute:MODEL_ORDER,availableRoute,active:availableRoute[0]||null,items};
 }
 async function invokeModelRoute(env,route,messages,opts){
+  const modelOpts={...opts,model:route.model};
   if(route.id==="deepseek")return callProvider({url:env.KAYA_API_URL||KAYA_API_URL_DEFAULT,key:route.key,model:route.model},messages,opts,1);
-  if(route.id==="qwen")return callWorkersAI(env,messages,opts);
-  if(route.id==="groq")return callGroq(route.key,messages,opts);
-  if(route.id==="bynara")return callBynara(route.key,messages,opts);
+  if(route.id==="qwen")return callWorkersAI(env,messages,modelOpts);
+  if(route.id==="groq")return callGroq(route.key,messages,modelOpts);
+  if(route.id==="bynara")return callBynara(route.key,messages,modelOpts);
   return AI_ERR+" invalid provider";
 }
 async function probeModelRoute(env,route){
@@ -3610,7 +3690,7 @@ async function callAIInner(env, messages, opts = {}) {
 }
 
 async function callWorkersAI(env, messages, opts = {}) {
-  const model = env.AI_PRIMARY_MODEL || WORKERS_AI_MODEL_DEFAULT;
+  const model = opts.model || env.AI_PRIMARY_MODEL || WORKERS_AI_MODEL_DEFAULT;
   let timer;
   try {
     const inference = env.AI.run(model, {
@@ -3654,12 +3734,12 @@ async function callWorkersAI(env, messages, opts = {}) {
 // Use the model-specific OpenAI-compatible completion field and a predictable
 // non-reasoning mode so short probes and the agent's text tool protocol work.
 async function callGroq(key,messages,opts={}){
-  return callProvider({url:GROQ_API_URL,key,model:GROQ_MODEL_DEFAULT,effort:"none",groq:true},messages,opts,1);
+  return callProvider({url:GROQ_API_URL,key,model:opts.model||GROQ_MODEL_DEFAULT,effort:"none",groq:true},messages,opts,1);
 }
 
 // Bynara uses the documented OpenAI-compatible endpoint and max_tokens.
 async function callBynara(key,messages,opts={}){
-  return callProvider({url:BYNARA_API_URL,key,model:BYNARA_MODEL_DEFAULT,bynara:true},messages,opts,1);
+  return callProvider({url:BYNARA_API_URL,key,model:opts.model||BYNARA_MODEL_DEFAULT,bynara:true},messages,opts,1);
 }
 
 async function callProvider(cfg, messages, opts, attempts) {
@@ -4282,18 +4362,22 @@ function resultText(result){
 }
 function renderModels(r){
   const active=r.items.find(x=>x.id===r.active),preferred=r.items.find(x=>x.id===r.preferred);
-  return "<section class='auto-card "+(r.preferred==="auto"?"selected":"")+"'><div><div class='section-head'><h2>مسیریابی خودکار</h2>"+(r.preferred==="auto"?badge("انتخاب‌شده","active"):"")+"</div><p>در حالت خودکار ترتیب پیش‌فرض حفظ می‌شود. در حالت دستی، مدل منتخب اول امتحان می‌شود و سایر مدل‌های فعال پشتیبان می‌مانند.</p></div>"+button("choose-model",r.preferred==="auto"?"فعال است":"بازگشت به خودکار",r.preferred==="auto"?"":"primary","auto",r.preferred==="auto")+"</section>"+
-  "<section><div class='section-head'><h2>اولویت پاسخ‌گویی</h2>"+badge(active?"آماده برای درخواست":"بدون مدل آماده",active?"good":"warn")+"</div>"+routeList(r.availableRoute)+"<p class='muted'>"+esc(preferred&&!preferred.ready?"مدل منتخب فعلاً آماده نیست؛ یک مسیر دیگر در اولویت است.":"ترتیب واقعی بر اساس فعال بودن مدل‌ها، خطا و پشتیبانی از تصویر تغییر می‌کند.")+"</p><div class='actions'>"+button("test","تست مسیر فعال","primary")+"</div>"+resultText(tests.active)+"</section>"+
+  return "<section class='auto-card "+(r.preferred==="auto"?"selected":"")+"'><div><div class='section-head'><h2>مسیریابی خودکار</h2>"+(r.preferred==="auto"?badge("انتخاب‌شده","active"):"")+"</div><p>در حالت خودکار ترتیب ارائه‌دهندگان حفظ می‌شود. انتخاب یک مدل از منوی هر ارائه‌دهنده، همان ارائه‌دهنده و مدل را در اولویت قرار می‌دهد؛ مسیرهای دیگر همچنان پشتیبان می‌مانند.</p></div>"+button("choose-model",r.preferred==="auto"?"فعال است":"بازگشت به خودکار",r.preferred==="auto"?"":"primary","auto",r.preferred==="auto")+"</section>"+
+  "<section><div class='section-head'><h2>اولویت پاسخ‌گویی</h2>"+badge(active?"آماده برای درخواست":"بدون مدل آماده",active?"good":"warn")+"</div>"+routeList(r.availableRoute)+"<p class='muted'>"+esc(preferred&&!preferred.ready?"مدل منتخب فعلاً آماده نیست؛ یک مسیر دیگر در اولویت است.":"مدل انتخاب‌شده برای هر ارائه‌دهنده در حافظه تنظیمات ذخیره می‌شود.")+"</p><div class='actions'>"+button("test","تست مسیر فعال","primary")+"</div>"+resultText(tests.active)+"</section>"+
   "<div class='grid'>"+r.items.map(x=>{
     const selected=r.preferred===x.id,first=r.active===x.id;
+    const models=Array.isArray(x.models)?x.models:[];
+    const options=models.map(m=>[m.id,m.name||m.id]);
     return "<section class='model-card "+(selected?"selected":"")+"'><div class='section-head'><div class='provider-title'><div class='provider-icon' aria-hidden='true'>"+marks[x.id]+"</div><div><h3>"+esc(x.name)+"</h3><small>"+esc(x.role)+" در حالت خودکار</small></div></div>"+badge(x.ready?"آماده":x.enabled?"بدون کلید":"غیرفعال",x.ready?"good":"warn")+"</div>"+
-    "<code class='model-id'>"+esc(x.model)+"</code><div class='model-tags'>"+(selected?badge("انتخاب دستی","active"):"")+(first?badge("اولویت اول","active"):"")+badge(x.vision?"متن و تصویر":"متن")+"</div>"+
-    "<div class='actions'>"+button("choose-model",selected?"انتخاب شده":"انتخاب مدل",x.ready&&!selected?"primary":"",x.id,!x.ready||selected)+button("test-model","آزمایش", "",x.id,!x.ready)+"</div>"+
+    "<code class='model-id'>"+esc(x.model)+"</code><div class='model-tags'>"+(selected?badge("ارائه‌دهنده منتخب","active"):"")+(first?badge("اولویت اول","active"):"")+badge(x.vision?"متن و تصویر":"متن")+"</div>"+
+    selectField("model-select-"+x.id,"مدل این ارائه‌دهنده",options,x.model)+
+    "<p class='muted'>"+esc(x.catalogError||("فهرست مدل‌ها: "+number(models.length)+" مدل · برای تازه‌سازی از دکمه زیر استفاده کن."))+"</p>"+
+    "<div class='actions'>"+button("apply-model","استفاده از این مدل","primary",x.id,!x.ready||!options.length)+button("refresh-models","به‌روزرسانی فهرست","",x.id,!x.ready)+button("test-model","آزمایش","",x.id,!x.ready)+"</div>"+
     resultText(tests[x.id])+
     "<details><summary>تنظیمات اتصال</summary><p class='muted'>منبع کلید: "+esc(sourceNames[x.keySource]||x.keySource)+"</p>"+(x.id!=="qwen"?field("کلید API","model-key-"+x.id,"کلید جدید (اختیاری)","password"):"")+toggle("model-enabled-"+x.id,"فعال باشد",x.enabled)+"<div class='actions'>"+button("save-model","ذخیره تنظیمات","primary",x.id)+(x.id!=="qwen"?button("clear-model-key","حذف کلید","danger",x.id,x.keySource!=="vault"):"")+"</div></details></section>";
   }).join("")+"</div>";
 }
-const jobLabels={queued:"در صف",running:"در حال فکر",paused:"متوقف",done:"تکمیل",failed:"نیازمند ادامه",cancelled:"لغو"};
+const jobLabels=const jobLabels={queued:"در صف",running:"در حال فکر",paused:"متوقف",done:"تکمیل",failed:"نیازمند ادامه",cancelled:"لغو"};
 const kindLabels={chat:"گفتگو",research:"پژوهش",coding:"کدنویسی",planning:"برنامه‌ریزی",analysis:"تحلیل",voice:"صوت",vision:"تصویر"};
 let jobTimer=null,pollingJobs=false,recorder=null,micStream=null,micTimer=null,audioURL=null,recordGeneration=0;
 function jobButtons(j,live=false){
@@ -4407,7 +4491,7 @@ async function go(view,{scroll=true}={}){
     else if(view==="tasks"){r=await api("jobs?kind=task");html=renderTasks(r.items)}
     else if(view==="proactive"){r=await api("proactive");html=renderProactive(r)}
     else if(view==="experience"){r=await api("experience");html=renderExperience(r)}
-    else if(view==="models"){r=await api("models");html=renderModels(r)}
+    else if(view==="models"){await api("models/catalog");r=await api("models");html=renderModels(r)}
     else if(view==="home"){
       r=await api("state");
       html="<section class='hero'><div class='section-head'><h2>مدل در اولویت</h2>"+badge(r.preferred==="auto"?"خودکار":"انتخاب دستی","active")+"</div><div class='hero-model' dir='ltr'>"+esc(r.provider)+"</div><code>"+esc(r.model)+"</code><div class='model-tags'>"+badge(number(r.availableModels)+" مسیر آماده",r.availableModels?"good":"warn")+"</div><p class='muted'>پشتیبان‌ها: "+esc(r.fallbacks)+"</p><div class='actions'>"+button("open-models","تغییر مدل","primary")+button("test","تست پاسخ‌گویی")+"</div>"+resultText(tests.active)+"</section>"+
@@ -4476,7 +4560,9 @@ async function act(action,btn){
     if(action==="save-proactive"){await api("proactive","POST",{enabled:$("pro-enabled").checked,morning:$("pro-morning").checked,overdue:$("pro-overdue").checked,models:$("pro-models").checked,projects:$("pro-projects").checked,probe:$("pro-probe").checked,morningTime:$("pro-time").value,quietStart:$("pro-quiet-start").value,quietEnd:$("pro-quiet-end").value});await reload("proactive");done("تنظیم اعلان‌ها ذخیره شد");return;}
     if(action==="open-models"){await go("models");return}
     if(action==="retry"){await go(origin);return}
-    if(action==="choose-model"){await api("models/preference","POST",{provider:id});delete tests.active;await reload("models");done(id==="auto"?"حالت خودکار فعال شد":"اولویت مدل تغییر کرد")}
+    if(action==="choose-model"){await api("models/preference","POST",{provider:id});delete tests.active;await reload("models");done(id==="auto"?"حالت خودکار فعال شد":"اولویت ارائه‌دهنده تغییر کرد")}
+    else if(action==="apply-model"){const selected=$("model-select-"+id)?.value;if(!selected)throw Error("ابتدا یک مدل انتخاب کن.");await api("models/selection","POST",{provider:id,model:selected});delete tests.active;delete tests[id];await reload("models");done("مدل "+selected+" برای "+(names[id]||id)+" فعال شد")}
+    else if(action==="refresh-models"){const result=await api("models/catalog/refresh","POST",{provider:id});await reload("models");note(result.ok?"فهرست "+(names[id]||id)+" به‌روزرسانی شد":result.error||"دریافت فهرست مدل‌ها ناموفق بود",result.ok?"success":"error")}
     else if(action==="test-model"){const result=await api("models/test","POST",{provider:id});tests[id]=result;await reload("models");note(result.ok?"اتصال موفق · "+unit(result.ms):result.text,result.ok?"success":"error")}
     else if(action==="test"){const result=await api("test","POST",{});tests.active=result.ok?{...result,text:""}:result;await reload(origin);note(result.ok?"پاسخ از "+(result.provider||result.model)+" · "+unit(result.ms)+(result.fallback?" · پشتیبان":""):result.text,result.ok?"success":"error")}
     else if(action==="add-memory"){await api("memories","POST",{content:$("new-memory").value,category:$("new-memory-category").value});await reload("memory");done("حافظه افزوده شد")}
@@ -4894,6 +4980,27 @@ x=p.match(/^automations\/([a-f0-9]+)\/run$/);if(m==="POST"&&x){const r=await env
 x=p.match(/^automations\/([a-f0-9]+)$/);if(m==="POST"&&x){const name=String(b.name||"").trim().slice(0,80),prompt=String(b.prompt||"").trim().slice(0,3000),schedule=String(b.schedule||"").trim(),maxRetries=Math.max(1,Math.min(10,parseInt(b.max_retries,10)||3));const next=nextAutomationRun(schedule,Date.now()-60000,env.TIMEZONE||"UTC");if(!name||!prompt||!next)return bad("نام، دستور و زمان‌بندی معتبر لازم است");const r=await env.DB.prepare("UPDATE automations SET name=?,prompt=?,schedule=?,next_run=?,max_retries=?,retries=0 WHERE id=?").bind(name,prompt,schedule,next,maxRetries,x[1]).run();if(!(r.meta?.changes>0))return bad("اتوماسیون پیدا نشد",404);return dashJSON({ok:true,next_run:next})}
 x=p.match(/^automations\/([a-f0-9]+)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM automations WHERE id=?").bind(x[1]).run();return dashJSON({ok:true})}
 if(m==="GET"&&p==="usage"){const since=new Date(Date.now()-13*86400000).toISOString().slice(0,10);const rows=(await env.DB.prepare("SELECT day,model,requests,ok,fail,ms_total,ms_max FROM usage_daily WHERE day>=? ORDER BY day DESC,requests DESC LIMIT 80").bind(since).all()).results;const totals=rows.reduce((a,x)=>({requests:a.requests+x.requests,ok:a.ok+x.ok,fail:a.fail+x.fail,ms_total:a.ms_total+x.ms_total}),{requests:0,ok:0,fail:0,ms_total:0});const providers=(await env.DB.prepare("SELECT provider,COUNT(*) requests,SUM(ok) ok,SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) fail,SUM(latency_ms) ms_total,MAX(latency_ms) ms_max FROM provider_events WHERE ts>=? GROUP BY provider ORDER BY requests DESC").bind(Date.now()-14*86400000).all()).results;const providerErrors=(await env.DB.prepare("SELECT provider,error_code,COUNT(*) count FROM provider_events WHERE ts>=? AND ok=0 GROUP BY provider,error_code ORDER BY count DESC LIMIT 20").bind(Date.now()-14*86400000).all()).results;return dashJSON({items:rows,totals,providers,providerErrors})}
+if(m==="GET"&&p==="models/catalog"){
+  const routes=await loadModelRoutes(env);
+  const items=await Promise.all(routes.map(r=>refreshProviderModelCatalog(env,r.id,false)));
+  return dashJSON({items});
+}
+if(m==="POST"&&p==="models/catalog/refresh"){
+  const result=await refreshProviderModelCatalog(env,String(b?.provider||""),true);
+  return dashJSON(result,result.ok?200:409);
+}
+if(m==="POST"&&p==="models/selection"){
+  const provider=String(b?.provider||""),model=String(b?.model||"").trim();
+  const route=(await loadModelRoutes(env)).find(r=>r.id===provider);
+  if(!route||!route.ready)return bad("ارائه‌دهنده فعال یا تنظیم نشده است",409);
+  if(!model||model.length>200)return bad("شناسه مدل نامعتبر است");
+  let catalog=null;try{catalog=JSON.parse(await getSetting(env,"model_catalog_"+provider)||"null")}catch{}
+  if(!(catalog?.models||[]).some(x=>x.id===model)&&model!==route.model)return bad("این مدل در فهرست مدل‌های دریافت‌شده این ارائه‌دهنده نیست",409);
+  await setSetting(env,"model_selected_"+provider,model);
+  await setSetting(env,MODEL_PREF_KEY,provider);
+  await audit(env,"model","POST","model_selection/"+provider,200,true);
+  return dashJSON({ok:true,provider,model,...await modelSnapshot(env)});
+}
 if(m==="GET"&&p==="models")return dashJSON(await modelSnapshot(env));
 if(m==="POST"&&p==="models/preference"){
   const provider=b?.provider;
