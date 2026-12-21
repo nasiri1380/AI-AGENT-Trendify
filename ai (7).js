@@ -3535,8 +3535,14 @@ async function refreshProviderModelCatalog(env,provider,force=false){
     return {provider,ok:true,cached:false,models};
   }catch(error){
     const safe=String(error?.message||error).slice(0,180);
-    if(cached?.models?.length)return {provider,ok:false,cached:true,error:"به‌روزرسانی ناموفق؛ فهرست قبلی حفظ شد",models:cached.models};
-    return {provider,ok:false,error:safe,models:[{id:route.model,name:route.model,vision:route.vision}]};
+    if(cached?.models?.length){
+      cached.error="به‌روزرسانی ناموفق؛ فهرست قبلی حفظ شد";
+      await setSetting(env,cacheKey,JSON.stringify(cached)).catch(()=>{});
+      return {provider,ok:false,cached:true,error:cached.error,models:cached.models};
+    }
+    const fallback={fetchedAt:0,models:[{id:route.model,name:route.model,vision:route.vision}],error:safe};
+    await setSetting(env,cacheKey,JSON.stringify(fallback)).catch(()=>{});
+    return {provider,ok:false,error:safe,models:fallback.models};
   }
 }
 async function modelSnapshot(env){
