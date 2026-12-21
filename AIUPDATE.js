@@ -3474,7 +3474,7 @@ async function loadModelRoutes(env){
   }));
 }
 const MODEL_CATALOG_TTL_MS=6*60*60*1000;
-function normalizeProviderModels(payload,defaultVision=false){
+function normalizeProviderModels(payload,defaultVisionIds=[]){
   let rows=Array.isArray(payload)?payload:payload?.data??payload?.models??payload?.result?.data??payload?.result?.models??payload?.result;
   if(!Array.isArray(rows))return [];
   const models=[],seen=new Set();
@@ -3483,18 +3483,18 @@ function normalizeProviderModels(payload,defaultVision=false){
     if(!id||id.length>200||seen.has(id))continue;
     seen.add(id);
     const modalities=[...(Array.isArray(item?.input_modalities)?item.input_modalities:[]),...(Array.isArray(item?.architecture?.input_modalities)?item.architecture.input_modalities:[]),...(Array.isArray(item?.modalities)?item.modalities:[])].map(x=>String(x).toLowerCase());
-    const vision=typeof item?.vision==="boolean"?item.vision:typeof item?.capabilities?.vision==="boolean"?item.capabilities.vision:modalities.some(x=>x.includes("image"))?true:defaultVision;
+    const vision=typeof item?.vision==="boolean"?item.vision:typeof item?.capabilities?.vision==="boolean"?item.capabilities.vision:modalities.length?modalities.some(x=>x.includes("image")):defaultVisionIds.includes(id);
     models.push({id,name:String(item?.name||item?.display_name||id).slice(0,200),vision,contextLength:Number(item?.context_window||item?.context_length||item?.max_input_tokens)||null});
   }
   return models.sort((a,b)=>a.id.localeCompare(b.id)).slice(0,250);
 }
-async function requestModelCatalog(url,key,extraHeaders={}){
+async function requestModelCatalog(url,key,extraHeaders={},defaultVisionIds=[]){
   const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort("model catalog timeout"),12000);
   try{
     const response=await fetch(url,{method:"GET",redirect:"manual",headers:{Authorization:"Bearer "+key,Accept:"application/json","User-Agent":"telegram-ai-agent",...extraHeaders},signal:ctl.signal});
     if(!response.ok)throw new Error("HTTP "+response.status);
     const payload=await response.json();
-    const models=normalizeProviderModels(payload);
+    const models=normalizeProviderModels(payload,defaultVisionIds);
     if(!models.length)throw new Error("empty model list");
     return models;
   }finally{clearTimeout(timer)}
@@ -3508,13 +3508,13 @@ async function refreshProviderModelCatalog(env,provider,force=false){
   if(!route.ready)return {provider,ok:false,cached:!!cached?.models?.length,error:"اتصال ارائه‌دهنده آماده نیست",models:cached?.models||[{id:route.model,name:route.model,vision:route.vision}]};
   try{
     let models=[];
-    if(provider==="groq")models=await requestModelCatalog("https://api.groq.com/openai/v1/models",route.key);
+    if(provider==="groq")models=await requestModelCatalog("https://api.groq.com/openai/v1/models",route.key,{},["qwen/qwen3.8-27b"]);
     else if(provider==="bynara")models=await requestModelCatalog("https://router.bynara.id/v1/models",route.key);
     else if(provider==="deepseek"){
       const configured=new URL(env.KAYA_API_URL||KAYA_API_URL_DEFAULT);
       const path=configured.pathname.replace(/\/chat\/completions\/?$/i,"/models");
       const candidates=[new URL(path,configured.origin).toString(),new URL("/v1/models",configured.origin).toString()];
-      let last;for(const endpoint of [...new Set(candidates)]){try{models=await requestModelCatalog(endpoint,route.key);break}catch(e){last=e}}
+      let last;for(const endpoint of [...new Set(candidates)]){try{models=await requestModelCatalog(endpoint,route.key,{},[]);break}catch(e){last=e}}
       if(!models.length)throw last||new Error("catalog unavailable");
     }else if(provider==="qwen"){
       const credential=await getCredential(env,"cloudflare");
@@ -3528,7 +3528,7 @@ async function refreshProviderModelCatalog(env,provider,force=false){
         header=credential.header||"Authorization";prefix=credential.prefix??"Bearer ";
       }
       if(!token||!account)throw new Error("برای فهرست Workers AI، اتصال Cloudflare با مجوز Workers AI Metadata Read و CF_ACCOUNT_ID لازم است");
-      models=await requestModelCatalog(base+"/accounts/"+encodeURIComponent(account)+"/ai/models",token,{[header]:prefix+token});
+      models=await requestModelCatalog(base+"/accounts/"+encodeURIComponent(account)+"/ai/models",token,{[header]:prefix+token},["@cf/qwen/qwen3.8-27b"]);
     }
     if(!models.length)throw new Error("مدلی از ارائه‌دهنده دریافت نشد");
     await setSetting(env,cacheKey,JSON.stringify({fetchedAt:Date.now(),models,error:""}));
