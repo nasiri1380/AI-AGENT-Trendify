@@ -4378,7 +4378,7 @@ function renderModels(r){
     "<code class='model-id'>"+esc(x.model)+"</code><div class='model-tags'>"+(selected?badge("ارائه‌دهنده منتخب","active"):"")+(first?badge("اولویت اول","active"):"")+badge(x.vision?"متن و تصویر":"متن")+"</div>"+
     selectField("model-select-"+x.id,"مدل این ارائه‌دهنده",options,x.model)+
     "<p class='muted'>"+esc(x.catalogError||("فهرست مدل‌ها: "+number(models.length)+" مدل · برای تازه‌سازی از دکمه زیر استفاده کن."))+"</p>"+
-    "<div class='actions'>"+button("apply-model","استفاده از این مدل","primary",x.id,!x.ready||!options.length)+button("refresh-models","به‌روزرسانی فهرست","",x.id,!x.ready)+button("test-model","آزمایش","",x.id,!x.ready)+"</div>"+
+    "<div class='actions'>"+button("choose-model",selected?"ارائه‌دهنده منتخب":"انتخاب ارائه‌دهنده","",x.id,!x.ready||selected)+button("apply-model","استفاده از این مدل","primary",x.id,!x.ready||!options.length)+button("refresh-models","به‌روزرسانی فهرست","",x.id,!x.ready)+button("test-model","آزمایش","",x.id,!x.ready)+"</div>"+
     resultText(tests[x.id])+
     "<details><summary>تنظیمات اتصال</summary><p class='muted'>منبع کلید: "+esc(sourceNames[x.keySource]||x.keySource)+"</p>"+(x.id!=="qwen"?field("کلید API","model-key-"+x.id,"کلید جدید (اختیاری)","password"):"")+toggle("model-enabled-"+x.id,"فعال باشد",x.enabled)+"<div class='actions'>"+button("save-model","ذخیره تنظیمات","primary",x.id)+(x.id!=="qwen"?button("clear-model-key","حذف کلید","danger",x.id,x.keySource!=="vault"):"")+"</div></details></section>";
   }).join("")+"</div>";
