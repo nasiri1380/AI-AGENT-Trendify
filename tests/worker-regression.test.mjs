@@ -273,6 +273,8 @@ test("Mini App discovers provider models and uses the manually selected Groq mod
   const catalog=await api("models/catalog");assert.equal(catalog.status,200);
   const snapshot=await (await api("models")).json();
   assert.ok(snapshot.items[2].models.some(x=>x.id===selected));
+  assert.equal(snapshot.items[2].models.find(x=>x.id===groqModel).vision,true);
+  assert.equal(snapshot.items[2].models.find(x=>x.id===selected).vision,false);
   const applied=await api("models/selection","POST",{provider:"groq",model:selected});assert.equal(applied.status,200);
   assert.equal((await applied.json()).items[2].model,selected);
   assert.equal(await t.context.callAI(t.env,[{role:"user",content:"test"}]),"selected model works");
