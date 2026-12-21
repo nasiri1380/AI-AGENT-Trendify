@@ -77,7 +77,7 @@ const SELF_KNOWLEDGE = `
 تو یک ایجنت با حافظه دائمی هستی، نه یک چت‌بات ساده:
 - چیزهای مهم را در پایگاه داده ذخیره می‌کنی و در گفتگوهای بعدی هم یادت می‌ماند.
 - می‌توانی اسکیل (دستورالعمل رفتاری) جدید یاد بگیری و اسکیل‌های قبلی را اصلاح کنی.
-- می‌توانی در وب جستجو کنی و صفحه‌ها را بخوانی؛ اگر سرویس Cloudflare با مجوز Browser Rendering متصل باشد، مرورگر واقعی برای سایت‌های JavaScript و اسکرین‌شات هم داری.
+- موتور تحقیق وب چندمرحله‌ای داری: جست‌وجوی عمیق، چندین منبع، استخراج محتوای صفحه، خواندن لینک‌ها و مرورگر برای سایت‌های JavaScript. قیمت، موجودی و تاریخ را فقط با شواهد منبع گزارش کن و لینک هر گزینه را نگه دار. برای PDF و فایل‌ها از ابزارهای دانلود/ارسال فایل موجود استفاده کن؛ اگر فرمت یا دسترسی پشتیبانی نشد صادقانه اعلام کن.
 - کد و فایل‌هایی که می‌سازی را به‌صورت فایل در تلگرام تحویل می‌دهی (ابزار send_file)، نه داخل متن چت.
 - فایل‌های بزرگ کاربر را تکه‌تکه می‌خوانی (read_file) و با بلوک‌های FIND/REPLACE ویرایش می‌کنی (edit_file) بدون اینکه کل فایل را بازنویسی کنی.
 - به سرویس‌هایی که کاربر با توکن خودش متصل کرده (مثل گیت‌هاب) از طریق ابزار http_request وصل می‌شوی. خواندن مستقیم انجام می‌شود، اما هر نوشتن یا حذف را فقط بعد از تأیید کاربر (دکمه) اجرا می‌کنی. توکن‌ها را هرگز نمی‌بینی.
@@ -99,7 +99,7 @@ const FORMAT_RULES = `
 - اگر چیزی برای یادگیری نیست، همان JSON خالی بالا را بنویس.
 - این بخش را هرگز برای کاربر توضیح نده و بعد از آن چیزی ننویس.
 ۳) اگر برای پاسخ درست به اطلاعات به‌روز (خبر، قیمت، ...)، محتوای یک لینک، یا کار روی یک سرویس متصل نیاز داری، به‌جای پاسخ فقط یکی از این خطوط را بنویس و هیچ چیز دیگر ننویس:
-${TOOL_MARK} {"tool":"web_search","query":"عبارت جستجو"}
+${TOOL_MARK} {"tool":"web_search","query":"عبارت جستجو","search_depth":"advanced","max_results":10,"topic":"general","time_range":"month","include_domains":[],"exclude_domains":[]}
 ${TOOL_MARK} {"tool":"read_url","url":"https://..."}
 ${TOOL_MARK} {"tool":"browse","url":"https://example.com","action":"markdown"}
 ${TOOL_MARK} {"tool":"browse","url":"https://example.com","action":"screenshot","mobile":false,"full_page":false}
@@ -1809,7 +1809,7 @@ async function runTool(env,t,chatId,context="chat"){
 async function runToolInner(env, t, chatId) {
   try {
     if (t.tool === "personal_planner") return await toolPersonalPlanner(env, t, chatId);
-    if (t.tool === "web_search") return await toolWebSearch(env, String(t.query || "").slice(0, 200));
+    if (t.tool === "web_search") return await toolWebSearch(env, t);
     if (t.tool === "read_url") return await toolReadUrl(String(t.url || ""));
     if (t.tool === "browse") return await toolBrowse(env, chatId, t);
     if (t.tool === "delegate") return await toolDelegate(env, t);
@@ -2151,40 +2151,73 @@ async function toolSearchHistory(env,q){
   return hits.map(x=>"["+new Date(x.created_at).toISOString().slice(0,10)+"] "+(x.role==="user"?"کاربر":"دستیار")+": "+x.content).join("\n");
 }
 
-async function toolWebSearch(env, query) {
-  if (!query.trim()) return "عبارت جستجو خالی بود.";
+async function toolWebSearch(env, input = {}) {
+  const options = typeof input === "string" ? { query: input } : (input || {});
+  const query = String(options.query || "").trim().slice(0, 400);
+  if (!query) return "عبارت جستجو خالی بود.";
+  const maxResults = Math.max(5, Math.min(15, Number(options.max_results) || 10));
+  const searchDepth = options.search_depth === "basic" ? "basic" : "advanced";
+  const topic = options.topic === "news" ? "news" : "general";
+  const timeRange = ["day", "week", "month", "year"].includes(options.time_range) ? options.time_range : undefined;
+  const cleanDomains = (value) => (Array.isArray(value) ? value : [])
+    .map(x => String(x || "").trim().toLowerCase())
+    .filter(x => /^[a-z0-9.-]+$/.test(x) && x.length <= 120).slice(0, 12);
+  const includeDomains = cleanDomains(options.include_domains);
+  const excludeDomains = cleanDomains(options.exclude_domains);
   const headers = { "Content-Type": "application/json" };
   if (env.TAVILY_API_KEY) headers.Authorization = `Bearer ${env.TAVILY_API_KEY}`;
-  else headers["X-Tavily-Access-Mode"] = "keyless"; // بدون کلید، با محدودیت
+  else headers["X-Tavily-Access-Mode"] = "keyless";
 
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort("search timeout"), 9000);
-  let res, text;
+  const timer = setTimeout(() => ctl.abort("search timeout"), 14000);
+  let res, body;
   try {
+    const payload = {
+      query, max_results: maxResults, search_depth: searchDepth, topic,
+      include_answer: true, include_raw_content: "markdown",
+      chunks_per_source: 3, include_images: false
+    };
+    if (timeRange) payload.time_range = timeRange;
+    if (includeDomains.length) payload.include_domains = includeDomains;
+    if (excludeDomains.length) payload.exclude_domains = excludeDomains;
     res = await fetch("https://api.tavily.com/search", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ query, max_results: 5, search_depth: "basic", include_answer: true }),
-      signal: ctl.signal
+      method: "POST", headers, body: JSON.stringify(payload), signal: ctl.signal
     });
-    text = await res.text();
+    body = await res.text();
   } catch (e) {
     return e?.name === "AbortError"
-      ? "جستجوی وب بیش از ۹ ثانیه طول کشید و متوقف شد؛ با عبارت کوتاه‌تر دوباره تلاش کن."
+      ? "جستجوی عمیق بیش از ۱۴ ثانیه طول کشید؛ با عبارت دقیق‌تر یا محدودکردن دامنه‌ها دوباره تلاش کن."
       : "خطای شبکه در جستجوی وب: " + String(e?.message || e).slice(0, 180);
-  } finally {
-    clearTimeout(timer);
-  }
-  let j = null;
-  try { j = JSON.parse(text); } catch {}
-  if (!res.ok || !j) return `خطای جستجو (HTTP ${res.status}): ${text.slice(0, 300)}`;
+  } finally { clearTimeout(timer); }
+  let data = null;
+  try { data = JSON.parse(body); } catch {}
+  if (!res.ok || !data) return `خطای جستجو (HTTP ${res.status}): ${String(body || "").slice(0, 350)}`;
 
-  let out = "";
-  if (j.answer) out += `خلاصه: ${j.answer}\n\n`;
-  for (const r of (j.results || []).slice(0, 5)) {
-    out += `- ${r.title} (${r.url})\n  ${String(r.content || "").slice(0, 400)}\n`;
+  const lines = [
+    `گزارش جستجوی وب | عمق: ${searchDepth} | موضوع: ${topic} | تعداد نتایج: ${(data.results || []).length}`,
+    data.answer ? `پاسخ اولیه موتور جستجو (نیازمند تطبیق با منابع): ${String(data.answer).slice(0, 2200)}` : ""
+  ].filter(Boolean);
+  for (const [index, item] of (data.results || []).slice(0, maxResults).entries()) {
+    const url = String(item.url || "");
+    let safeUrl = "";
+    try {
+      const parsed = new URL(url);
+      if ((parsed.protocol === "https:" || parsed.protocol === "http:") && !parsed.username && !parsed.password && !isPrivateBrowserHost(parsed.hostname)) safeUrl = parsed.href;
+    } catch {}
+    if (!safeUrl) continue;
+    const snippet = String(item.content || "").slice(0, 1000);
+    const raw = String(item.raw_content || "").slice(0, 6500);
+    lines.push(
+      `\n[منبع ${index + 1}] ${String(item.title || "بدون عنوان").slice(0, 220)}`,
+      `URL: ${safeUrl}`,
+      item.published_date ? `تاریخ انتشار: ${String(item.published_date).slice(0, 80)}` : "",
+      Number.isFinite(Number(item.score)) ? `امتیاز ارتباط: ${Number(item.score).toFixed(3)}` : "",
+      `گزیده: ${snippet}`,
+      raw ? `محتوای استخراج‌شده صفحه (برای بررسی دقیق‌تر):\n${raw}` : ""
+    );
   }
-  return out.trim() || "نتیجه‌ای پیدا نشد.";
+  lines.push("\nقواعد تحلیل: نتایج را با هم مقایسه کن؛ قیمت و موجودی را فقط وقتی قطعی بنویس که صفحه منبع صریحاً آن را نشان دهد؛ تاریخ انتشار/به‌روزرسانی را از تاریخ crawl جدا کن؛ منابع تکراری را ادغام کن؛ برای داده‌های متناقض اختلاف را گزارش بده؛ لینک مستقیم هر گزینه را حفظ کن؛ اگر داده‌ای در نتایج نیست، آن را حدس نزن و با read_url یا browse منبع اصلی را باز کن.");
+  return lines.join("\n").slice(0, 42000) || "نتیجه‌ای پیدا نشد.";
 }
 
 async function toolReadUrl(inputUrl) {
