@@ -3454,8 +3454,8 @@ async function loadModelRoutes(env){
   const routes=[
     {id:"deepseek",name:"DeepSeek / KayaAI",short:"DeepSeek",provider:"KayaAI",event:"KayaAI / DeepSeek",model:env.KAYA_MODEL||KAYA_MODEL_DEFAULT,envKey:env.KAYA_API_KEY,role:"اصلی",vision:false},
     {id:"qwen",name:"Workers AI / Qwen",short:"Workers AI",provider:"Cloudflare Workers AI",event:"Workers AI / Qwen",model:env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,envKey:!!(env.AI&&typeof env.AI.run==="function"),role:"پشتیبان اول",vision:true},
-    {id:"groq",name:"Groq",short:"Groq",provider:"Groq",event:"Groq",model:GROQ_MODEL_DEFAULT,envKey:env.GROQ_API_KEY,role:"پشتیبان دوم",vision:true},
-    {id:"bynara",name:"Bynara Router",short:"Bynara",provider:"Bynara",event:"Bynara",model:BYNARA_MODEL_DEFAULT,envKey:env.BYNARA_API_KEY,role:"پشتیبان سوم",vision:false}
+    {id:"groq",name:"Groq / Qwen",short:"Groq",provider:"Groq",event:"Groq",model:GROQ_MODEL_DEFAULT,envKey:env.GROQ_API_KEY,role:"پشتیبان دوم",vision:true},
+    {id:"bynara",name:"Bynara / GLM",short:"Bynara",provider:"Bynara",event:"Bynara",model:BYNARA_MODEL_DEFAULT,envKey:env.BYNARA_API_KEY,role:"پشتیبان سوم",vision:false}
   ];
   return Promise.all(routes.map(async route=>{
     const row=map.get(route.id);
@@ -4383,7 +4383,7 @@ function renderModels(r){
     "<details><summary>تنظیمات اتصال</summary><p class='muted'>منبع کلید: "+esc(sourceNames[x.keySource]||x.keySource)+"</p>"+(x.id!=="qwen"?field("کلید API","model-key-"+x.id,"کلید جدید (اختیاری)","password"):"")+toggle("model-enabled-"+x.id,"فعال باشد",x.enabled)+"<div class='actions'>"+button("save-model","ذخیره تنظیمات","primary",x.id)+(x.id!=="qwen"?button("clear-model-key","حذف کلید","danger",x.id,x.keySource!=="vault"):"")+"</div></details></section>";
   }).join("")+"</div>";
 }
-const jobLabels=const jobLabels={queued:"در صف",running:"در حال فکر",paused:"متوقف",done:"تکمیل",failed:"نیازمند ادامه",cancelled:"لغو"};
+const jobLabels={queued:"در صف",running:"در حال فکر",paused:"متوقف",done:"تکمیل",failed:"نیازمند ادامه",cancelled:"لغو"};
 const kindLabels={chat:"گفتگو",research:"پژوهش",coding:"کدنویسی",planning:"برنامه‌ریزی",analysis:"تحلیل",voice:"صوت",vision:"تصویر"};
 let jobTimer=null,pollingJobs=false,recorder=null,micStream=null,micTimer=null,audioURL=null,recordGeneration=0;
 function jobButtons(j,live=false){
