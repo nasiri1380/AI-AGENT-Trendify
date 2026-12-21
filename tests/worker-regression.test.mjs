@@ -256,6 +256,27 @@ test("dashboard securely stores Groq and Bynara keys and reports the new routing
   assert.equal((await api("models/sambanova","DELETE")).status,404);
   assert.equal(t.sql.prepare("SELECT count(*) n FROM model_settings WHERE provider='sambanova'").get().n,0);
 });
+test("Mini App discovers provider models and uses the manually selected Groq model",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.VAULT_KEY="synthetic-vault-key-with-enough-entropy";
+  const params=new URLSearchParams({auth_date:String(Math.floor(t.now()/1000)),user:JSON.stringify({id:123,first_name:"Test"})});
+  const data=[...params.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>k+"="+v).join("\n");
+  const hmacKey=await t.context.dashSign(new TextEncoder().encode("WebAppData"),t.env.TELEGRAM_TOKEN);
+  params.set("hash",Array.from(new Uint8Array(await t.context.dashSign(hmacKey,data)),x=>x.toString(16).padStart(2,"0")).join(""));
+  const api=async(path,method="GET",body)=>{const url="https://worker.example/api/dashboard/"+path;return t.context.dashboardApi(new Request(url,{method,headers:{"X-Tg-Init":params.toString(),"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),t.env,new URL(url))};
+  await api("models/groq","POST",{key:"synthetic-model-catalog-key",enabled:true});
+  const selected="openai/gpt-oss-20b";
+  t.context.fetch=async(url,options)=>{
+    if(url==="https://api.groq.com/openai/v1/models")return Response.json({data:[{id:"qwen/qwen3.8-27b"},{id:selected,context_window:65536}]});
+    if(url===groqEndpoint){const body=JSON.parse(options.body);assert.equal(body.model,selected);assert.equal(options.headers.Authorization,"Bearer synthetic-model-catalog-key");return answer("selected model works")}
+    throw Error("Unexpected provider URL: "+url);
+  };
+  const catalog=await api("models/catalog");assert.equal(catalog.status,200);
+  const snapshot=await (await api("models")).json();
+  assert.ok(snapshot.items[2].models.some(x=>x.id===selected));
+  const applied=await api("models/selection","POST",{provider:"groq",model:selected});assert.equal(applied.status,200);
+  assert.equal((await applied.json()).items[2].model,selected);
+  assert.equal(await t.context.callAI(t.env,[{role:"user",content:"test"}]),"selected model works");
+});
 test("Groq rate limits are diagnosed without leaking upstream content or credentials",async()=>{
   const t=makeEnv();await t.context.ensureSchema(t.env);t.env.GROQ_API_KEY="synthetic-secret";
   t.context.fetch=async()=>Response.json({error:{message:"synthetic-secret private message"}},{status:429});
