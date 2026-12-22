@@ -5,6 +5,7 @@ async function ensureSchema(env) {
   if (schemaReady) return;
   const q = (sql) => env.DB.prepare(sql);
   await env.DB.batch([
+    q("CREATE TABLE IF NOT EXISTS source_cache(id TEXT PRIMARY KEY,owner TEXT NOT NULL,data TEXT NOT NULL,expires INTEGER NOT NULL)"),
     q("CREATE TABLE IF NOT EXISTS workspaces(owner TEXT,name TEXT,notes TEXT NOT NULL,touched INTEGER,PRIMARY KEY(owner,name))"),
     q("CREATE TABLE IF NOT EXISTS turn_inbox(seq INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,uid INTEGER NOT NULL,payload TEXT NOT NULL,created INTEGER NOT NULL,lease TEXT,until_ms INTEGER DEFAULT 0,reply TEXT,UNIQUE(owner,uid))"),
     q("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT, role TEXT, content TEXT, created_at INTEGER)"),
@@ -29,6 +30,7 @@ async function ensureSchema(env) {
     q("CREATE INDEX IF NOT EXISTS idx_provider_events_ts ON provider_events(ts)"),
     q("CREATE TABLE IF NOT EXISTS planner_routines (id TEXT PRIMARY KEY,title TEXT NOT NULL,weekday INTEGER NOT NULL,start_minute INTEGER NOT NULL,duration_minutes INTEGER NOT NULL,start_date TEXT,end_date TEXT,enabled INTEGER NOT NULL DEFAULT 1,created_at INTEGER NOT NULL)"),
     q("CREATE TABLE IF NOT EXISTS planner_routine_instances (routine_id TEXT NOT NULL,start_at INTEGER NOT NULL,event_id TEXT NOT NULL,PRIMARY KEY(routine_id,start_at))"),
+    q("CREATE INDEX IF NOT EXISTS idx_fixed_event ON planner_routine_instances(event_id)"),
     q("CREATE TABLE IF NOT EXISTS planner_events (id TEXT PRIMARY KEY,title TEXT NOT NULL,notes TEXT,start_at INTEGER NOT NULL,end_at INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'scheduled',source TEXT NOT NULL DEFAULT 'telegram',goal_id TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)"),
     q("CREATE INDEX IF NOT EXISTS idx_planner_events_time ON planner_events(start_at,end_at,status)"),
     q("CREATE TABLE IF NOT EXISTS planner_goals (id TEXT PRIMARY KEY,title TEXT NOT NULL,description TEXT,deadline_at INTEGER,weekly_minutes INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'active',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)"),

@@ -101,6 +101,7 @@ async function handleCallback(env, cq) {
   await tg(env, "answerCallbackQuery", { callback_query_id: cq.id }).catch(() => {});
   if(act==="ui"){
     const ref=String(cq.data).split(":")[2]||"";
+    if(id==="sources")return sourceDocument(env,chatId,ref);
     if(["up","down"].includes(id)){
       await manageDurableJob(env,chatId,ref,"rate",id==="up"?1:-1);
       return tg(env,"editMessageReplyMarkup",{chat_id:chatId,message_id:cq.message.message_id,reply_markup:{inline_keyboard:[[nav("✓ بازخورد ثبت شد","jobs"),nav("خانه","home")]]}});

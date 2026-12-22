@@ -15,11 +15,18 @@ async function tg(env, method, body) {
 
 async function send(env, chatId, text, markup) {
   const t = String(text);
-  for (let i = 0; i < t.length; i += 4000) {
-    const lastChunk = i + 4000 >= t.length;
+  for(let i=0;i<t.length;){
+    let end=Math.min(t.length,i+3950);
+    if(end<t.length){
+      const cut=t.lastIndexOf("\n",end);
+      if(cut>i+1800)end=cut+1;
+      if(/[\uD800-\uDBFF]/.test(t[end-1]))end--;
+    }
+    const chunk=t.slice(i,end);i=end;
+    const lastChunk=i>=t.length;
     const res = await tg(env, "sendMessage", {
       chat_id: chatId,
-      text: t.slice(i, i + 4000),
+      text: chunk,
       ...(markup && lastChunk ? { reply_markup: markup } : {})
     });
     const payload = await res.json().catch(() => null);

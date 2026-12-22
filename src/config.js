@@ -100,7 +100,7 @@ const FORMAT_RULES = `
 - این بخش را هرگز برای کاربر توضیح نده و بعد از آن چیزی ننویس.
 ۳) اگر برای پاسخ درست به اطلاعات به‌روز (خبر، قیمت، ...)، محتوای یک لینک، یا کار روی یک سرویس متصل نیاز داری، به‌جای پاسخ فقط یکی از این خطوط را بنویس و هیچ چیز دیگر ننویس:
 ${TOOL_MARK} {"tool":"web_search","query":"عبارت جستجو","search_depth":"advanced","max_results":10,"topic":"general","time_range":"month","include_domains":[],"exclude_domains":[]}
-${TOOL_MARK} {"tool":"read_url","url":"https://..."}
+${TOOL_MARK} {"tool":"read_url","url":"https://...","query":"موضوع دقیق و عبارت مورد نظر کاربر"}
 ${TOOL_MARK} {"tool":"browse","url":"https://example.com","action":"markdown"}
 ${TOOL_MARK} {"tool":"browse","url":"https://example.com","action":"screenshot","mobile":false,"full_page":false}
 ${TOOL_MARK} {"tool":"browse","url":"https://example.com","action":"open"}

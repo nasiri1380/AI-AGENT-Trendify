@@ -8,7 +8,7 @@ async function runToolInner(env, t, chatId) {
   try {
     if (t.tool === "personal_planner") return await toolPersonalPlanner(env, t, chatId);
     if (t.tool === "web_search") return await toolWebSearch(env, t);
-    if (t.tool === "read_url") return await toolReadUrl(String(t.url || ""));
+    if (t.tool === "read_url") return await toolReadUrl(String(t.url || ""),String(t.query||""),env);
     if (t.tool === "browse") return await toolBrowse(env, chatId, t);
     if (t.tool === "delegate") return await toolDelegate(env, t);
     if (t.tool === "search_history") return await toolSearchHistory(env, String(t.query || "").slice(0, 100));
@@ -349,130 +349,6 @@ async function toolSearchHistory(env,q){
   const hits=result.ranked.slice(0,8);
   if(!hits.length)return "مورد مرتبطی در تاریخچه و گزیده‌های نگهداری‌شده پیدا نشد.";
   return hits.map(x=>"["+new Date(x.created_at).toISOString().slice(0,10)+"] "+(x.role==="user"?"کاربر":"دستیار")+": "+x.content).join("\n");
-}
-
-async function toolWebSearch(env, input = {}) {
-  const options = typeof input === "string" ? { query: input } : (input || {});
-  const query = String(options.query || "").trim().slice(0, 400);
-  if (!query) return "عبارت جستجو خالی بود.";
-  const maxResults = Math.max(5, Math.min(15, Number(options.max_results) || 10));
-  const searchDepth = options.search_depth === "basic" ? "basic" : "advanced";
-  const topic = options.topic === "news" ? "news" : "general";
-  const timeRange = ["day", "week", "month", "year"].includes(options.time_range) ? options.time_range : undefined;
-  const cleanDomains = (value) => (Array.isArray(value) ? value : [])
-    .map(x => String(x || "").trim().toLowerCase())
-    .filter(x => /^[a-z0-9.-]+$/.test(x) && x.length <= 120).slice(0, 12);
-  const includeDomains = cleanDomains(options.include_domains);
-  const excludeDomains = cleanDomains(options.exclude_domains);
-  const headers = { "Content-Type": "application/json" };
-  if (env.TAVILY_API_KEY) headers.Authorization = `Bearer ${env.TAVILY_API_KEY}`;
-  else headers["X-Tavily-Access-Mode"] = "keyless";
-
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort("search timeout"), 14000);
-  let res, body;
-  try {
-    const payload = {
-      query, max_results: maxResults, search_depth: searchDepth, topic,
-      include_answer: true, include_raw_content: "markdown",
-      chunks_per_source: 3, include_images: false
-    };
-    if (timeRange) payload.time_range = timeRange;
-    if (includeDomains.length) payload.include_domains = includeDomains;
-    if (excludeDomains.length) payload.exclude_domains = excludeDomains;
-    res = await fetch("https://api.tavily.com/search", {
-      method: "POST", headers, body: JSON.stringify(payload), signal: ctl.signal
-    });
-    body = await res.text();
-  } catch (e) {
-    return e?.name === "AbortError"
-      ? "جستجوی عمیق بیش از ۱۴ ثانیه طول کشید؛ با عبارت دقیق‌تر یا محدودکردن دامنه‌ها دوباره تلاش کن."
-      : "خطای شبکه در جستجوی وب: " + String(e?.message || e).slice(0, 180);
-  } finally { clearTimeout(timer); }
-  let data = null;
-  try { data = JSON.parse(body); } catch {}
-  if (!res.ok || !data) return `خطای جستجو (HTTP ${res.status}): ${String(body || "").slice(0, 350)}`;
-
-  // Keep tool output bounded: raw pages are evidence, not conversation history.
-  const effectiveResults = Math.min(maxResults, 8);
-  const seenUrls=new Set(),domains=new Map();
-  const lines = [
-    `گزارش جستجوی وب | عمق: ${searchDepth} | موضوع: ${topic} | تعداد نتایج: ${Math.min((data.results || []).length, effectiveResults)}`,
-    data.answer ? `پاسخ اولیه موتور جستجو (نیازمند تطبیق با منابع): ${String(data.answer).slice(0, 900)}` : ""
-  ].filter(Boolean);
-  for (const [index, item] of (data.results || []).slice(0, effectiveResults).entries()) {
-    const url = String(item.url || "");
-    let safeUrl = "";
-    try {
-      const parsed = new URL(url);
-      if ((parsed.protocol === "https:" || parsed.protocol === "http:") && !parsed.username && !parsed.password && !isPrivateBrowserHost(parsed.hostname)) safeUrl = parsed.href;
-    } catch {}
-    if(!safeUrl||seenUrls.has(safeUrl))continue;
-    const host=new URL(safeUrl).hostname;
-    if((domains.get(host)||0)>=2&&!includeDomains.length)continue;
-    domains.set(host,(domains.get(host)||0)+1);seenUrls.add(safeUrl);
-    const snippet = String(item.content || "").slice(0, 560);
-    const raw = String(item.raw_content || "").slice(0, 700);
-    lines.push(
-      `\n[منبع ${index + 1}] ${String(item.title || "بدون عنوان").slice(0, 220)}`,
-      `URL: ${safeUrl}`,
-      item.published_date ? `تاریخ انتشار: ${String(item.published_date).slice(0, 80)}` : "",
-      Number.isFinite(Number(item.score)) ? `امتیاز ارتباط: ${Number(item.score).toFixed(3)}` : "",
-      `گزیده: ${snippet}`,
-      raw ? `محتوای استخراج‌شده صفحه (برای بررسی دقیق‌تر):\n${raw}` : ""
-    );
-  }
-  lines.push("\nقواعد تحلیل: نتایج را با هم مقایسه کن؛ قیمت و موجودی را فقط وقتی قطعی بنویس که صفحه منبع صریحاً آن را نشان دهد؛ تاریخ انتشار/به‌روزرسانی را از تاریخ crawl جدا کن؛ منابع تکراری را ادغام کن؛ برای داده‌های متناقض اختلاف را گزارش بده؛ لینک مستقیم هر گزینه را حفظ کن؛ اگر داده‌ای در نتایج نیست، آن را حدس نزن و با read_url یا browse منبع اصلی را باز کن.");
-  return lines.join("\n").slice(0, 16000) || "نتیجه‌ای پیدا نشد.";
-}
-
-async function toolReadUrl(inputUrl) {
-  let target;
-  try { target = new URL(String(inputUrl || "")); } catch { return "آدرس صفحه نامعتبر است."; }
-  if ((target.protocol !== "https:" && target.protocol !== "http:") ||
-      target.username || target.password || isPrivateBrowserHost(target.hostname) ||
-      (target.port && target.port !== "80" && target.port !== "443")) {
-    return "فقط آدرس عمومی HTTP/HTTPS بدون اطلاعات ورود و پورت غیرمعمول مجاز است.";
-  }
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 8000);
-  try {
-    // Never follow a redirect from a public URL into an internal or metadata endpoint.
-    const res = await fetch(target.href, {
-      signal: ctl.signal,
-      redirect: "manual",
-      headers: { "User-Agent": "Mozilla/5.0 (compatible; TelegramAIAgent/2.0)" }
-    });
-    if (res.status >= 300 && res.status < 400) {
-      try { await res.body?.cancel(); } catch {}
-      return "تغییرمسیر خودکار دنبال نشد تا آدرس عمومی به شبکه داخلی هدایت نشود.";
-    }
-    if (!res.ok) return `خطا در خواندن صفحه (HTTP ${res.status})`;
-    const type = res.headers.get("content-type") || "";
-    if (!/text|json|xml/i.test(type)) return `نوع محتوا پشتیبانی نمی‌شود: ${type}`;
-    let body = await readCapped(res, 150000);
-    if (/(^|\.)youtube\.com$/i.test(target.hostname)) {
-      const m = body.match(/feeds\/videos\.xml\?channel_id=([A-Za-z0-9_-]+)/) ||
-        body.match(/"(?:channelId|externalId|browseId)":"(UC[A-Za-z0-9_-]{20,})"/);
-      if (m) {
-        return `صفحه‌های یوتیوب برای خواندن مناسب نیستند. فید RSS این کانال (۱۵ ویدیوی آخر) اینجاست: ` +
-          `https://www.youtube.com/feeds/videos.xml?channel_id=${m[1]} ← همین را با read_url بخوان.`;
-      }
-    }
-    body = body
-      .replace(/<script[\s\S]*?<\/script>/gi, " ")
-      .replace(/<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
-      .replace(/<[^>]+>/g, " ")
-      .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
-      .replace(/\s+/g, " ")
-      .trim();
-    return body.slice(0, 6000) || "صفحه محتوای متنی نداشت.";
-  } catch (e) {
-    return "خواندن صفحه ناموفق بود: " + String(e?.message || e).slice(0, 180);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 // خواندن حداکثر چند کیلوبایت اول پاسخ (برای صرفه‌جویی در CPU پلن رایگان)

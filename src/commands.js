@@ -41,6 +41,13 @@ async function handleCommand(env, chatId, text, msgId) {
   const arg = rest.join(" ").trim();
 
   switch (cmd.split("@")[0]) {
+    case "/free":{
+      const tokens=normalizeReminderText(arg).split(/\s+/);
+      const duration=/^\d+$/.test(tokens[0])?Number(tokens.shift()):60;
+      return send(env,chatId,await agendaWindows(env,tokens.join(" "),duration));
+    }
+    case "/agenda":case "/missions":case "/fixed":case "/overdue":
+      return send(env,chatId,await agendaReport(env,({"/agenda":"today","/missions":"tasks","/fixed":"fixed","/overdue":"late"})[cmd.split("@")[0]],arg));
     case "/calendar": return send(env,chatId,await handlePlannerRequest(env,chatId,"تقویم "+arg,{force:true})||PLANNER_HELP);
     case "/plan":
     case "/planner": {

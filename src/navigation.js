@@ -20,7 +20,7 @@ async function panel(env,chatId,key="home",id="",mid){
   switch(key){
     case "tools":
       text="ابزارها\nبرای شروع، یکی از گزینه‌ها رو انتخاب کن.";
-      rows=[[nav("🔎 تحقیق با منبع","research"),nav("🧩 تیم تخصصی","team")],
+      rows=[[nav("🔍 جستجوی وب","search","primary"),nav("📄 خواندن لینک","read")],[nav("🔎 تحقیق با منبع","research"),nav("🧩 تیم تخصصی","team")],
         [nav("📁 پروژه‌ها","projects"),nav("🧠 حافظه","memory")],
         [nav("🗓 برنامه‌ریزی","plan"),nav("⚙️ مدل‌ها","models")],back];break;
     case "models":{
@@ -30,12 +30,37 @@ async function panel(env,chatId,key="home",id="",mid){
     }
     case "plan":
       text="برنامه‌ریزی  ·  ساعت تهران\n\n«فردا ساعت ۹ جلسه دارم»\n«۱۰ دقیقه دیگه یادم بنداز تماس بگیرم»\n\n/calendar امروز\n/reminders";
-      rows=[[nav("تقویم امروز","today"),nav("یادآورها","reminders")],homeRow()];break;
+      rows=[[nav("🎯 مأموریت‌ها","missions","primary"),nav("⏱ عقب‌افتاده","late")],
+        [nav("ثابت هفتگی","fixed"),nav("تحلیل هفته","week")],
+        [nav("فرصت‌های امروز","free"),nav("فرصت‌های فردا","tomorrow")],
+        [nav("برنامه امروز","today"),nav("یادآورها","reminders")],homeRow()];break;
+    case "free":case "tomorrow":
+      text=await agendaWindows(env,key==="free"?"امروز":"فردا");
+      rows=[[nav("‹ مدیر برنامه","plan"),...back]];break;
+    case "mission":{
+      const row=await env.DB.prepare("SELECT id,title,start_at,end_at FROM planner_events WHERE id=? AND status='scheduled' AND "+missionWhere).bind(id).first();
+      text=row?"🎯 "+agendaLine(row,await plannerTimezone(env))+"\n\nاین مأموریت رو انجام دادی؟":"این مورد مأموریت باز نیست.";
+      rows=row?[[nav("✓ انجام دادم","finish:"+id,"success")],[nav("برگشت","missions"),...back]]:[[nav("مدیر برنامه","plan"),...back]];break;
+    }
+    case "finish":{
+      text=await settleMission(env,id,"done","")?"✅ مأموریت انجام شد.":"مأموریت باز پیدا نشد. تغییری ثبت نشد.";
+      rows=[[nav("مأموریت‌ها","missions"),nav("مدیر برنامه","plan")]];break;
+    }
+    case "missions":case "fixed":case "late":case "today":case "week":{
+      const report=await agendaReport(env,key==="missions"?"tasks":key,key==="fixed"?"این هفته":"");
+      rows=[[nav("‹ مدیر برنامه","plan"),nav("⌂ خانه","home")]];
+      if(key==="late"||key==="missions")rows.unshift(...await agendaButtons(env,key));
+      if(report.length>3900)return send(env,chatId,report,{inline_keyboard:rows});
+      text=report;break;
+    }
     case "memory":
       text="حافظه و مهارت‌ها\n\n/recall عبارت — جستجو\n/learn دستور — یادگیری\n/memoryreview — بازبینی";
       rows=[[nav("حافظه‌ها","memories"),nav("مهارت‌ها","skills")],homeRow()];break;
     case "projects":
       text=await projectSummary(env,chatId);rows=[homeRow()];break;
+    case "search":case "read":
+      text=(key==="search"?"جستجوی وب\nموضوع و محدودیت رو بنویس. برای یک سایت مشخص از site:example.com استفاده کن.":"خواندن لینک\nلینک عمومی و سؤالت رو بفرست. برای بررسی کل سایت بنویس «در سایت بگرد».")+"\n\nروی همین پیام ریپلای کن. فقط متن و لینک عمومی بفرست. جستجو و استخراج کمکی با Tavily انجام می‌شه.";
+      rows=[[nav("کارهای من","jobs"),...back]];break;
     case "research":case "team":case "new":
       text=key==="research"?"تحقیق با منبع\nفقط موضوع عمومی بنویس. عبارت جستجو به سرویس وب ارسال می‌شود.":key==="team"?"تیم تخصصی\nپژوهشگر، توسعه‌دهنده و بازبین روی مسئله کار می‌کنند.":"کار طولانی\nمراحل کار ذخیره می‌شن و نتیجه همین‌جا میاد.";
       text+="\n\nروی همین پیام ریپلای کن و درخواستت رو بنویس.";
@@ -53,8 +78,8 @@ async function panel(env,chatId,key="home",id="",mid){
       if(j?.rating)text+="\n\nبازخورد ثبت شد "+(j.rating===1?"👍":"👎");
       rows=jobKeys(j).inline_keyboard;break;
     }
-    case "memories":case "skills":case "reminders":case "today":
-      return handleCommand(env,chatId,key==="today"?"/calendar امروز":"/"+key);
+    case "memories":case "skills":case "reminders":
+      return handleCommand(env,chatId,"/"+key);
     default:{
       const current=await activeProject(env,chatId);
       text="ترندیفای  ✦  دستیار شخصی\n"+(current?"📁 "+current+"\n":"")+"\nپیام، صدا، عکس یا فایل بفرست.\nبرای کارهای چندمرحله‌ای از «کار جدید» شروع کن.";
@@ -73,7 +98,7 @@ async function panel(env,chatId,key="home",id="",mid){
   return send(env,chatId,text,reply_markup);
 }
 async function startPanel(env,chatId){
-  const commands=[["start","خانه"],["tasks","کارهای من"],["project","پروژه‌ها"],["calendar","تقویم"],["model","مدل‌ها"],["dashboard","داشبورد"],["help","راهنمای کامل"]].map(([command,description])=>({command,description}));
+  const commands=[["start","خانه"],["free","زمان‌های آزاد"],["agenda","برنامه و تحلیل زمان"],["missions","مأموریت‌ها"],["fixed","برنامه ثابت"],["overdue","عقب‌افتاده‌ها"],["search","جستجوی وب"],["read","خواندن صفحه"],["tasks","کارهای من"],["project","پروژه‌ها"],["calendar","تقویم"],["model","مدل‌ها"],["dashboard","داشبورد"],["help","راهنمای کامل"]].map(([command,description])=>({command,description}));
   await Promise.allSettled([tg(env,"setMyCommands",{scope:{type:"chat",chat_id:chatId},commands}),tg(env,"setChatMenuButton",{chat_id:chatId,menu_button:{type:"web_app",text:"داشبورد",web_app:{url:APP_URL}}})]);
   return panel(env,chatId);
 }
@@ -82,5 +107,5 @@ function replyMode(msg,env){
   if(!parent?.from?.is_bot||String(parent.from.id)!==String(env.TELEGRAM_TOKEN).split(":")[0])return null;
   const m=parent.reply_markup?.inline_keyboard?.flat().map(x=>x.callback_data);
   if(!m?.includes("ui:jobs")||!m.includes("ui:home"))return null;
-  return new Map([["تحقیق با منبع","web"],["کار طولانی","new"],["تیم تخصصی","team"]]).get(parent.text?.split("\n")[0]);
+  return new Map([["جستجوی وب","search"],["خواندن لینک","read"],["تحقیق با منبع","web"],["کار طولانی","new"],["تیم تخصصی","team"]]).get(parent.text?.split("\n")[0]);
 }

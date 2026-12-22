@@ -83,6 +83,19 @@ export default {
         await send(env,chatId,"🎙 متن تشخیص داده‌شده:\n"+text);
       }
 
+      if(!isImageMsg&&!isFileMsg&&!isVoiceMsg){
+        const mode=replyMode(msg,env);
+        if(["search","read"].includes(mode)&&!text.startsWith("/"))text="/"+mode+" "+text;
+        if((!mode||mode==="search"||mode==="read")&&webRequest(text)){
+          if(claimedUpdateId!==null&&env.VAULT_KEY){
+            await enqueueTurn(env,chatId,claimedUpdateId,text);
+            await drainInbox(env,chatId).catch(()=>console.error("web deferred"));
+          }else{
+            const out=await agentTurn(env,chatId,text);await send(env,chatId,out.text,out.markup);
+          }
+          return new Response("OK");
+        }
+      }
       if (!isImageMsg && !isFileMsg && !isVoiceMsg && text.startsWith("/")) {
         await handleCommand(env, chatId, text, msg.message_id);
         return new Response("OK");
@@ -117,6 +130,8 @@ export default {
       }
 
       if(!isImageMsg&&!isFileMsg){
+        const report=agendaIntent(text);
+        if(report){await send(env,chatId,await agendaReport(env,report,text));return new Response("OK");}
         const plannerKind=plannerRequestType(text);
         if(plannerKind&&plannerAnalysisNeeded(text,plannerKind)&&text.length<=6000){
           const jobId="planner-tg-"+(Number.isInteger(msg.message_id)?String(msg.message_id):crypto.randomUUID());
@@ -204,6 +219,7 @@ export default {
         }
         if (!event.cron || event.cron === "0 2 * * *") {
           await ensureSchema(env);
+          await env.DB.prepare("DELETE FROM source_cache WHERE expires<=?").bind(Date.now()).run();
           await nightlyMaintenance(env, event.scheduledTime);
           await env.DB.prepare("DELETE FROM processed_updates WHERE created_at < ?")
             .bind(Date.now() - 7 * 86400000).run();

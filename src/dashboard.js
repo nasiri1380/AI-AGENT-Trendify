@@ -798,19 +798,19 @@ if(m==="GET"&&p==="experience")return dashJSON(await experienceSummary(env));
 if(m==="GET"&&p==="planner"){
 const range=["day","week","month"].includes(url.searchParams.get("range"))?url.searchParams.get("range"):"day",plannerTz=await plannerTimezone(env),bounds=plannerIntentBounds({range,from:url.searchParams.get("from"),to:url.searchParams.get("to")},plannerTz);
 if(!bounds)return bad("بازه نامعتبر");
-const items=await plannerTimeline(env,bounds.start,bounds.end,plannerTz);
-const logs=(await env.DB.prepare("SELECT l.outcome,l.reason,l.created_at,e.start_at,e.title FROM planner_logs l LEFT JOIN planner_events e ON e.id=l.event_id ORDER BY l.created_at DESC LIMIT 200").all()).results;
+const items=(await plannerTimeline(env,bounds.start,bounds.end,plannerTz)).map(agendaItem);
+const logs=(await env.DB.prepare("SELECT l.outcome,l.reason,l.created_at,e.start_at,e.title FROM planner_logs l JOIN planner_events e ON e.id=l.event_id WHERE e.source NOT IN ('routine','routine_projection') AND NOT EXISTS(SELECT 1 FROM planner_routine_instances ri WHERE ri.event_id=e.id) ORDER BY l.created_at DESC LIMIT 200").all()).results;
 const insights=[],skipped=logs.filter(x=>x.outcome==="skipped"&&x.reason);
 if(skipped.length>=3){const counts={};for(const x of skipped){const k=x.reason.slice(0,80);counts[k]=(counts[k]||0)+1}const top=Object.entries(counts).sort((a,b)=>b[1]-a[1])[0];if(top)insights.push({text:"دلیل پرتکرار انجام‌نشدن: "+top[0]+" ("+top[1]+" بار)."});}
 if(skipped.length>=5){const hours={};for(const x of skipped){if(!x.start_at)continue;const p=automationLocalParts(new Date(x.start_at),await plannerTimezone(env));const k=String(p.hour).padStart(2,"0")+":00";hours[k]=(hours[k]||0)+1}const top=Object.entries(hours).sort((a,b)=>b[1]-a[1])[0];if(top&&top[1]>=3)insights.push({text:"الگوی زمانی احتمالی: بیشترین کارهای انجام‌نشده حوالی ساعت "+top[0]+" بوده‌اند ("+top[1]+" مورد). فعلاً آن را فرضیه می‌دانم، نه نتیجه قطعی."})}
 const byHour={};for(const x of logs){if(!x.start_at||!["done","skipped"].includes(x.outcome))continue;const p=automationLocalParts(new Date(x.start_at),await plannerTimezone(env)),key=String(p.hour).padStart(2,"0")+":00";if(!byHour[key])byHour[key]={done:0,skipped:0};byHour[key][x.outcome==="done"?"done":"skipped"]++}
 const hourStats=Object.entries(byHour).filter(([k,v])=>v.done+v.skipped>=3).map(([hour,v])=>({hour,rate:v.done/(v.done+v.skipped),total:v.done+v.skipped})).sort((a,b)=>b.rate-a.rate);
 if(hourStats.length>=2){const best=hourStats[0],worst=hourStats[hourStats.length-1];if(best.rate-worst.rate>=0.35)insights.push({text:"از داده‌های فعلی، نرخ انجام کارها در ساعت "+best.hour+" بهتر از "+worst.hour+" بوده است ("+Math.round(best.rate*100)+"٪ در برابر "+Math.round(worst.rate*100)+"٪). پیشنهاد اولیه: کارهای تمرکزی را بیشتر در بازه پربازده‌تر قرار دهیم."})}
-const goals=(await env.DB.prepare("SELECT g.id,g.title,g.description,g.deadline_at,g.weekly_minutes,g.status,COALESCE(SUM(CASE WHEN e.status='done' THEN (e.end_at-e.start_at)/60000 ELSE 0 END),0) done_minutes,COALESCE(SUM(CASE WHEN e.status='scheduled' THEN (e.end_at-e.start_at)/60000 ELSE 0 END),0) planned_minutes FROM planner_goals g LEFT JOIN planner_events e ON e.goal_id=g.id WHERE g.status='active' GROUP BY g.id ORDER BY g.deadline_at LIMIT 50").all()).results;
+const goals=(await env.DB.prepare("SELECT g.id,g.title,g.description,g.deadline_at,g.weekly_minutes,g.status,COALESCE(SUM(CASE WHEN e.status='done' THEN (e.end_at-e.start_at)/60000 ELSE 0 END),0) done_minutes,COALESCE(SUM(CASE WHEN e.status='scheduled' THEN (e.end_at-e.start_at)/60000 ELSE 0 END),0) planned_minutes FROM planner_goals g LEFT JOIN planner_events e ON e.goal_id=g.id AND e.source NOT IN ('routine','routine_projection') WHERE g.status='active' GROUP BY g.id ORDER BY g.deadline_at LIMIT 50").all()).results;
 const routines=(await env.DB.prepare("SELECT id,title,weekday,start_minute,duration_minutes,start_date,end_date FROM planner_routines WHERE enabled=1 ORDER BY weekday,start_minute").all()).results;
 const reminders=(await env.DB.prepare("SELECT id,title,message,remind_at,attempts,last_error FROM planner_reminders WHERE sent_at IS NULL ORDER BY remind_at LIMIT 30").all()).results;
 const timezone=await plannerTimezone(env);
-return dashJSON({range,items,insights,goals,routines,reminders,timezone})
+return dashJSON({range,items,summary:agendaStats(items,bounds),insights,goals,routines,reminders,timezone})
 }
 if(m==="POST"&&p==="planner/timezone"){
 const timezone=String(b.timezone||"").trim();
@@ -850,8 +850,8 @@ return dashJSON({ok:true,id})
 }
 let plannerMatch=p.match(/^planner\/([a-f0-9]+)\/complete$/);if(m==="POST"&&plannerMatch){
 const status=b.status==="done"?"done":b.status==="skipped"?"skipped":"";if(!status)return bad("وضعیت نامعتبر است");const reason=String(b.reason||"").trim().slice(0,1000);if(status==="skipped"&&!reason)return bad("برای ثبت انجام‌نشدن، دلیل لازم است");
-const row=await env.DB.prepare("SELECT id FROM planner_events WHERE id=? AND status='scheduled'").bind(plannerMatch[1]).first();if(!row)return bad("برنامه پیدا نشد یا قبلاً بسته شده",404);
-await env.DB.batch([env.DB.prepare("UPDATE planner_events SET status=?,updated_at=? WHERE id=?").bind(status,Date.now(),plannerMatch[1]),env.DB.prepare("INSERT INTO planner_logs(event_id,outcome,reason,created_at) VALUES(?,?,?,?)").bind(plannerMatch[1],status,reason,Date.now())]);const replacement=status==="skipped"?await replanMissedGoalSession(env,plannerMatch[1]):null;return dashJSON({ok:true,replacement})
+if(!await settleMission(env,plannerMatch[1],status,reason))return bad("فقط مأموریت‌های باز قابل پیگیری هستند.",409);
+const replacement=status==="skipped"?await replanMissedGoalSession(env,plannerMatch[1]):null;return dashJSON({ok:true,replacement})
 }
 if(m==="GET"&&p==="memory/stats")return dashJSON(await recallStats(env,String(u.id)));
 if(m==="POST"&&p==="memory/semantic"){
