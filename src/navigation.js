@@ -1,0 +1,86 @@
+// Telegram navigation uses only allow-listed actions. Approval callbacks stay separate.
+const APP_URL="https://ai-agent.7apdry7og7gb5wbuwav3ts.workers.dev/app";
+function nav(text,key,style){
+  return {text,callback_data:"ui:"+key,...(style?{style}:{})};
+}
+const homeRow=()=>[nav("⌂ خانه","home"),nav("‹ برگشت","tools")];
+function jobKeys(j){
+  if(!j||!/^[-_a-zA-Z0-9]{1,48}$/.test(j.id))return {inline_keyboard:[[nav("وضعیت کارها","jobs")]]};
+  const action=(label,key,color)=>nav(label,key+":"+j.id,color);
+  const rows=[];
+  if(j.status==="done")rows.push([action("👍 مفید بود","up","success"),action("👎 نیاز به اصلاح","down")]);
+  if(["running","queued"].includes(j.status))rows.push([action("⏸ مکث","pause"),action("↻ وضعیت","job","primary")]);
+  if(["paused","failed"].includes(j.status))rows.push([action("▶ ادامه","resume","success"),action("لغو کار","stop","danger")]);
+  rows.push([nav("کارهای من","jobs"),nav("⌂ خانه","home")]);
+  return {inline_keyboard:rows};
+}
+async function panel(env,chatId,key="home",id="",mid){
+  let text,rows;
+  const back=[nav("⌂ خانه","home")];
+  switch(key){
+    case "tools":
+      text="ابزارها\nبرای شروع، یکی از گزینه‌ها رو انتخاب کن.";
+      rows=[[nav("🔎 تحقیق با منبع","research"),nav("🧩 تیم تخصصی","team")],
+        [nav("📁 پروژه‌ها","projects"),nav("🧠 حافظه","memory")],
+        [nav("🗓 برنامه‌ریزی","plan"),nav("⚙️ مدل‌ها","models")],back];break;
+    case "models":{
+      const s=await modelSnapshot(env);
+      text="مدل‌ها  ·  "+(s.preferred==="auto"?"انتخاب خودکار بر اساس عملکرد":"انتخاب دستی")+"\n"+s.items.map(x=>(x.ready?"🟢 ":"⚪ ")+x.name).join("\n")+"\n\nبرای انتخاب دستی از /model و برای مشاهده آمار از /experience استفاده کن.";
+      rows=[homeRow()];break;
+    }
+    case "plan":
+      text="برنامه‌ریزی  ·  ساعت تهران\n\n«فردا ساعت ۹ جلسه دارم»\n«۱۰ دقیقه دیگه یادم بنداز تماس بگیرم»\n\n/calendar امروز\n/reminders";
+      rows=[[nav("تقویم امروز","today"),nav("یادآورها","reminders")],homeRow()];break;
+    case "memory":
+      text="حافظه و مهارت‌ها\n\n/recall عبارت — جستجو\n/learn دستور — یادگیری\n/memoryreview — بازبینی";
+      rows=[[nav("حافظه‌ها","memories"),nav("مهارت‌ها","skills")],homeRow()];break;
+    case "projects":
+      text=await projectSummary(env,chatId);rows=[homeRow()];break;
+    case "research":case "team":case "new":
+      text=key==="research"?"تحقیق با منبع\nفقط موضوع عمومی بنویس. عبارت جستجو به سرویس وب ارسال می‌شود.":key==="team"?"تیم تخصصی\nپژوهشگر، توسعه‌دهنده و بازبین روی مسئله کار می‌کنند.":"کار طولانی\nمراحل کار ذخیره می‌شن و نتیجه همین‌جا میاد.";
+      text+="\n\nروی همین پیام ریپلای کن و درخواستت رو بنویس.";
+      rows=[[nav("کارهای من","jobs"),...back]];break;
+    case "jobs":{
+      const list=(await listDurableJobs(env,chatId)).slice(0,6);
+      text=list.length?"کارهای اخیر\nبرای جزئیات و کنترل، یک کار رو انتخاب کن.":"هنوز کاری ثبت نکردی.";
+      rows=list.filter(j=>j.id.length<=48).map(j=>[nav((JOB_LABELS[j.status]||"")+" · "+j.prompt.slice(0,28),"job:"+j.id)]);
+      rows.push([nav("＋ کار جدید","new","primary"),nav("↻ تازه‌سازی","jobs")],back);break;
+    }
+    case "job":case "pause":case "resume":case "stop":case "up":case "down":{
+      const action={pause:"pause",resume:"resume",stop:"cancel",up:"rate",down:"rate"}[key];
+      const j=action?await manageDurableJob(env,chatId,id,action,key==="up"?1:-1):await getDurableJob(env,chatId,id);
+      text=j?jobStatusText(j).slice(0,3600):"کار پیدا نشد.";
+      if(j?.rating)text+="\n\nبازخورد ثبت شد "+(j.rating===1?"👍":"👎");
+      rows=jobKeys(j).inline_keyboard;break;
+    }
+    case "memories":case "skills":case "reminders":case "today":
+      return handleCommand(env,chatId,key==="today"?"/calendar امروز":"/"+key);
+    default:{
+      const current=await activeProject(env,chatId);
+      text="ترندیفای  ✦  دستیار شخصی\n"+(current?"📁 "+current+"\n":"")+"\nپیام، صدا، عکس یا فایل بفرست.\nبرای کارهای چندمرحله‌ای از «کار جدید» شروع کن.";
+      rows=[[nav("＋ کار جدید","new","primary"),nav("📋 کارهای من","jobs")],
+        [nav("🧰 ابزارها","tools"),nav("🗓 برنامه امروز","today")],
+        [{text:"باز کردن داشبورد ↗",web_app:{url:APP_URL},style:"primary"}]];
+    }
+  }
+  const reply_markup={inline_keyboard:rows};
+  if(mid){
+    const res=await tg(env,"editMessageText",{chat_id:chatId,message_id:mid,text,reply_markup});
+    if(res.ok)return;
+    const err=await res.json().catch(()=>({}));
+    if(/not modified/i.test(err.description||""))return;
+  }
+  return send(env,chatId,text,reply_markup);
+}
+async function startPanel(env,chatId){
+  const commands=[["start","خانه"],["tasks","کارهای من"],["project","پروژه‌ها"],["calendar","تقویم"],["model","مدل‌ها"],["dashboard","داشبورد"],["help","راهنمای کامل"]].map(([command,description])=>({command,description}));
+  await Promise.allSettled([tg(env,"setMyCommands",{scope:{type:"chat",chat_id:chatId},commands}),tg(env,"setChatMenuButton",{chat_id:chatId,menu_button:{type:"web_app",text:"داشبورد",web_app:{url:APP_URL}}})]);
+  return panel(env,chatId);
+}
+function replyMode(msg,env){
+  const parent=msg.reply_to_message;
+  if(!parent?.from?.is_bot||String(parent.from.id)!==String(env.TELEGRAM_TOKEN).split(":")[0])return null;
+  const m=parent.reply_markup?.inline_keyboard?.flat().map(x=>x.callback_data);
+  if(!m?.includes("ui:jobs")||!m.includes("ui:home"))return null;
+  return new Map([["تحقیق با منبع","web"],["کار طولانی","new"],["تیم تخصصی","team"]]).get(parent.text?.split("\n")[0]);
+}

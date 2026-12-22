@@ -1,0 +1,111 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import vm from "node:vm";
+import { webcrypto } from "node:crypto";
+
+const src=await readFile(new URL("../ai.js",import.meta.url),"utf8");
+function makeEnv({fail=false,oldSchema=false}={}){
+  const sql=new DatabaseSync(":memory:");
+  if(oldSchema)sql.exec("CREATE TABLE planner_reminders(id TEXT PRIMARY KEY,chat_id TEXT NOT NULL,title TEXT NOT NULL,message TEXT,remind_at INTEGER NOT NULL,sent_at INTEGER,created_at INTEGER NOT NULL);");
+  let now=Date.parse("2026-12-20T09:18:26Z");
+  class TestDate extends Date {constructor(...args){super(...(args.length?args:[now]));} static now(){return now}}
+  const calls=[];
+  let failure=fail;
+  const telegram=async (url,options)=>{
+    if(!String(url).includes("api.telegram.org"))throw Error("Unexpected network");
+    calls.push(JSON.parse(options.body));
+    return Response.json(failure?{ok:false,description:"synthetic delivery error"}:{ok:true,result:{message_id:42}},{status:failure?503:200});
+  };
+  const context=vm.createContext({URL,URLSearchParams,Request,Response,Headers,Blob,FormData,AbortController,AbortSignal,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,DataView,crypto:webcrypto,btoa,atob,setTimeout,clearTimeout,console,Intl,Date:TestDate,JSON,Map,Set,Math,Number,String,Object,RegExp,Promise,Error,TypeError,parseInt,isNaN,fetch:telegram,DecompressionStream});
+  vm.runInContext(src.replace(/^export default \{$/m,"globalThis.__worker = {"),context);
+  function prepare(q){let args=[];return {bind(...a){args=a;return this},async all(){return {results:sql.prepare(q).all(...args)}},async first(){return sql.prepare(q).get(...args)??null},async run(){return {meta:{changes:Number(sql.prepare(q).run(...args).changes)}}}}}
+  const env={DB:{prepare,async batch(stmts){const r=[];for(const st of stmts)r.push(await st.run());return r}},OWNER_ID:"123",TELEGRAM_TOKEN:"test-token",TIMEZONE:"Asia/Tehran",GITHUB_TOKEN:"fake"};
+  return {context,env,sql,calls,tick:(n)=>{now+=n},setFail:(next)=>{failure=next},now:()=>now};
+}
+test("home panel, allowlisted navigation and scoped Telegram commands",async()=>{
+ const t=makeEnv();await t.context.ensureSchema(t.env);
+ await t.context.handleCommand(t.env,"123","/start",12);
+ assert.equal(t.calls[0].scope.chat_id,"123");
+ assert.equal(t.calls[1].menu_button.type,"web_app");
+ const home=t.calls[2];assert.ok(home.reply_markup.inline_keyboard.flat().some(x=>x.web_app));
+ for(const key of ["tools","memory","projects","models","plan","jobs","team","research","new"]){
+  await t.context.handleCallback(t.env,{id:"a",data:"ui:"+key,message:{chat:{id:123},message_id:4}});
+  const m=t.calls.at(-1);assert.equal(m.message_id,4);
+  for(const x of m.reply_markup.inline_keyboard.flat())if(x.callback_data)assert.ok(Buffer.byteLength(x.callback_data)<=64);
+ }
+ const message=t.calls.at(-1);
+ assert.equal(t.context.replyMode({reply_to_message:{...message,from:{id:123,is_bot:true}}},{TELEGRAM_TOKEN:"123:test"}),"new");
+ assert.equal(t.context.replyMode({reply_to_message:{...message,from:{id:321,is_bot:true}}},{TELEGRAM_TOKEN:"123:test"}),null);
+});
+test("project notes do not cross scopes",async()=>{
+ const t=makeEnv();await t.context.ensureSchema(t.env);
+ for(const name of ["alpha","beta"]){
+  await t.context.projectCommand(t.env,"123","/project",name);
+  await t.context.projectCommand(t.env,"123","/note","note-"+name);
+ }
+ assert.equal(await t.context.activeProject(t.env,"123"),"beta");
+ assert.doesNotMatch(await t.context.projectNotes(t.env,"123","beta"),/alpha/);
+ await t.context.projectCommand(t.env,"123","/project","off");
+ assert.equal(await t.context.activeProject(t.env,"123"),"");
+});
+test("encrypted FIFO claims once, failed delivery retries saved result only",async()=>{
+ const t=makeEnv();t.env.VAULT_KEY="test";await t.context.ensureSchema(t.env);
+ let seen=[];t.context.agentTurn=async(e,c,text)=>{seen.push(text);return {text:"answer "+text}};
+ for(let i of [1,1,2])await t.context.enqueueTurn(t.env,"123",i,"private"+i);
+ assert.doesNotMatch(JSON.stringify(t.sql.prepare("SELECT * FROM turn_inbox").all()),/private/);
+ t.setFail(true);
+ await Promise.all([1,2].map(()=>t.context.drainInbox(t.env,"123")));
+ assert.deepEqual(seen,["private1"]);t.setFail(false);t.tick(31000);
+ await t.context.drainInbox(t.env,"123");await t.context.drainInbox(t.env,"123");
+ assert.deepEqual(seen,["private1","private2"]);assert.equal(t.sql.prepare("SELECT count(*) n FROM turn_inbox").get().n,0);
+});
+test("context budget preserves system, original request, tool results and smaller retry",async()=>{
+ const t=makeEnv();
+ const messages=[{role:"system",content:"rules"},{role:"user",content:"request"},{role:"assistant",content:"tool"},{role:"user",content:"نتیجه ابزار "+"ب".repeat(40000)+"end"}];
+ const a=t.context.packContext(messages,"groq"),b=t.context.packContext(messages,"groq",true);
+ assert.equal(a[0].content,"rules");assert.ok(b.some(x=>x.content==="request"));assert.ok(b.at(-1).content.endsWith("end"));
+ assert.ok(Buffer.byteLength(JSON.stringify(b))<Buffer.byteLength(JSON.stringify(a)));
+ assert.equal(messages.at(-1).content.includes("کوتاه"),false);
+});
+test("413 retries once with compact input and same provider",async()=>{
+ const t=makeEnv();await t.context.ensureSchema(t.env);t.env.KAYA_API_KEY="mock";
+ const sizes=[];t.context.invokeModelRoute=async(e,r,m)=>{sizes.push(m.at(-1).content.length);return sizes.length===1?"⚠️ AI_ERROR HTTP 413":"OK"};
+ assert.equal(await t.context.callAI(t.env,[{role:"user",content:"X".repeat(90000)}]),"OK");
+ assert.equal(sizes.length,2);assert.ok(sizes[1]<sizes[0]);
+});
+test("task routing respects manual settings and uses sufficiently sampled successes",async()=>{
+ const t=makeEnv();await t.context.ensureSchema(t.env);
+ const candidates=[{id:"deepseek",ready:true},{id:"groq",ready:true}];
+ for(let i=0;i<7;i++)await t.context.recordExperience(t.env,"model","groq","coding",true,200);
+ assert.equal((await t.context.smartOrder(t.env,candidates,"auto","coding"))[0].id,"groq");
+ assert.equal((await t.context.smartOrder(t.env,candidates,"deepseek","coding"))[0].id,"deepseek");
+ assert.equal((await t.context.smartOrder(t.env,candidates,"auto","planning"))[0].id,"deepseek");
+});
+test("encrypted snapshot restores notes and memory, fails closed with wrong key",async()=>{
+ const t=makeEnv();await t.context.ensureSchema(t.env);Object.assign(t.env,{GITHUB_REPO:"mock",VAULT_KEY:"key"});
+ let files=new Map();t.context.ghWrite=async(e,k,v)=>files.set(k,v);
+ t.context.ghRead=async(e,k)=>files.has(k)?{text:files.get(k)}:null;
+ await t.context.projectCommand(t.env,"123","/project","project-A");
+ t.sql.prepare("INSERT INTO memories(content,created_at,category) VALUES('private-memory',0,'general')").run();
+ await t.context.backupToGitHub(t.env);assert.equal(files.size,1);assert.doesNotMatch(files.get("snapshot.enc.json"),/private-memory|project-A/);
+ t.sql.exec("DELETE FROM workspaces; DELETE FROM memories");
+ await t.context.restoreFromGitHub(t.env);
+ assert.equal(t.sql.prepare("SELECT name FROM workspaces").get().name,"project-A");
+ assert.equal(t.sql.prepare("SELECT content FROM memories").get().content,"private-memory");
+ t.env.VAULT_KEY="wrong";await assert.rejects(t.context.restoreFromGitHub(t.env));
+});
+test("specialist stages include independent review, final synthesis and feedback",async()=>{
+ const t=makeEnv();await t.context.ensureSchema(t.env);
+ const j=await t.context.createDurableJob(t.env,"123","code review",{team:true});
+ assert.equal(j.total,4);let roles=[];t.context.callAI=async(e,m,o)=>{roles.push(m[0].content);o.trace.used="groq";return "result"};
+ for(let i=0;i<4;i++)await t.context.runDurableJob(t.env,"123",j.id);
+ assert.match(roles[1],/software engineer/);assert.match(roles[2],/critical reviewer/);
+ await t.context.handleCallback(t.env,{id:"cb",data:"ui:up:"+j.id,message:{chat:{id:123},message_id:4}});
+ assert.equal((await t.context.getDurableJob(t.env,"123",j.id)).rating,1);
+});
+test("research flags unsupported links and single domain",()=>{
+ const t=makeEnv();const r=t.context.auditResearch("see https://example.org",["https://example.com/"]);
+ assert.match(r,/دامنه/);assert.match(r,/لینک/);
+});
