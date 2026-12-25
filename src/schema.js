@@ -5,6 +5,7 @@ async function ensureSchema(env) {
   if (schemaReady) return;
   const q = (sql) => env.DB.prepare(sql);
   await env.DB.batch([
+    q("CREATE TABLE IF NOT EXISTS budget_daily(day TEXT,kind TEXT,spent INTEGER NOT NULL,calls INTEGER NOT NULL,reported INTEGER DEFAULT 0,PRIMARY KEY(day,kind))"),
     q("CREATE TABLE IF NOT EXISTS repair_counts(day TEXT,area TEXT,code TEXT,n INTEGER,last_at INTEGER,PRIMARY KEY(day,area,code))"),
     q("CREATE TABLE IF NOT EXISTS repair_recipes(id TEXT PRIMARY KEY,title TEXT,data TEXT,enabled INTEGER,created INTEGER)"),
     q("CREATE TABLE IF NOT EXISTS source_cache(id TEXT PRIMARY KEY,owner TEXT NOT NULL,data TEXT NOT NULL,expires INTEGER NOT NULL)"),

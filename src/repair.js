@@ -116,7 +116,7 @@ async function repairCommand(env,chat,text){
 // A failed ordinary text task may be rescued with one isolated, read-only workflow.
 // No chats, files, tool output, secrets, or external calls beyond configured models.
 async function rescueText(env,chat,q,started){
-  if(!env.VAULT_KEY||!ownsJob(env,chat)||q.length>1500||redactRecall(q)!==q||Date.now()-started>17000||
+  if((await limitsFor(env)).mode==="eco"||!env.VAULT_KEY||!ownsJob(env,chat)||q.length>1500||redactRecall(q)!==q||Date.now()-started>17000||
     !/بازنویس|خلاصه|دسته.?بندی|ترجمه|استخراج|مرتب کن|طبقه.?بندی|غلط.?گیری|ویراستاری|جدول کن/.test(q)||
     /https?:|توکن|رمز|ارسال کن|بفرست|دانلود|فایل|پرداخت|اجرا کن|جستجو|سرچ|بخر|حذف کن/.test(q))return null;
   const day=new Date().toISOString().slice(0,10);

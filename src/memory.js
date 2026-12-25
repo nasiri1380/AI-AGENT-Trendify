@@ -74,6 +74,7 @@ async function recallSemanticAllowed(env){
 async function recallEmbeddings(env,texts,ms=2300){
   if(!env.AI||typeof env.AI.run!=="function"||!texts.length||!await recallSemanticAllowed(env))return [];
   try{
+    await reserveCost(env,'embeddings');
     const result=await withDeadline(env.AI.run(RECALL_MODEL,{text:texts}),ms);
     const vectors=result?.data??result?.result?.data;
     if(!Array.isArray(vectors)||vectors.length!==texts.length||!await recallSemanticAllowed(env))return [];

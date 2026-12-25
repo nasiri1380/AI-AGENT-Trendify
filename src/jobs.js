@@ -373,6 +373,7 @@ async function transcribeLiveAudio(env,req){
   try{
     const b=await readVoiceBytes(req,VOICE_MAX_BYTES);
     if(!audioSignature(b))return {error:"قالب صوت نامعتبر است."};
+    try{await reserveCost(env,"speech")}catch(e){return {error:e.message}}
     const result=await withDeadline(env.AI.run(VOICE_STT_MODEL,{audio:encodeAudio(b),task:"transcribe",...(cfg.language==="fa"?{language:"fa"}:{}),vad_filter:true}),25000);
     const text=String(result?.text??result?.result?.text??"").trim().slice(0,6000);
     return text?{text}:{error:"گفتار تشخیص داده نشد."};

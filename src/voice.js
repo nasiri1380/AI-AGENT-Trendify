@@ -96,6 +96,7 @@ async function transcribeTelegramVoice(env,msg,cfg){
     if(!audioSignature(bytes))return {error:"قالب صوت پشتیبانی نمی‌شود. پیام صوتی تلگرام یا MP3/M4A/WAV ارسال کن."};
   }catch{return {error:"دریافت پیام صوتی ناموفق بود. دوباره ارسال کن."}}
   try{
+    try{await reserveCost(env,"speech")}catch(e){return {error:e.message}}
     const result=await withDeadline(env.AI.run(VOICE_STT_MODEL,{audio:encodeAudio(bytes),task:"transcribe",...(cfg.language==="fa"?{language:"fa"}:{}),vad_filter:true}),25000);
     const text=String(result?.text??result?.result?.text??"").trim().slice(0,6000);
     if(!text)return {error:"گفتاری در فایل تشخیص داده نشد. لطفاً واضح‌تر دوباره ضبط کن."};
@@ -109,7 +110,7 @@ function voicePlainText(text){
     .replace(/[*_#`~]+/g,"").replace(/[^\p{L}\p{N}\p{P}\p{Z}\n]/gu," ").replace(/\s+/g," ").trim()).slice(0,VOICE_REPLY_LIMIT);
 }
 function xmlSpeech(s){return s.replace(/[<>&'"]/g,ch=>({"<":"&lt;",">":"&gt;","&":"&amp;","'":"&apos;",'"':"&quot;"}[ch]))}
-async function synthesizeVoice(cfg,text){
+async function synthesizeVoice(cfg,text,env={}){
   const spoken=voicePlainText(text);
   if(!cfg.ready||!spoken)return {ok:false,error:"سرویس صدای فارسی تنظیم نشده یا پاسخ متنی خالی است."};
   let url,headers,body;
@@ -124,6 +125,7 @@ async function synthesizeVoice(cfg,text){
     headers={"xi-api-key":cfg.elevenKey,"Content-Type":"application/json","Accept":"audio/mpeg"};
     body=JSON.stringify({text:spoken,model_id:"eleven_v3"});
   }else return {ok:false,error:"سرویس صدای فارسی انتخاب نشده است."};
+  try{await reserveCost(env,'speech')}catch(e){return {ok:false,error:e.message}}
   const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort("tts timeout"),14000);
   try{
     const res=await fetch(url,{method:"POST",headers,body,signal:ctl.signal,redirect:"manual"});
@@ -154,7 +156,7 @@ async function respondWithVoice(env,chatId,plain,cfg){
     }
     return;
   }
-  const result=await synthesizeVoice(cfg,plain);
+  const result=await synthesizeVoice(cfg,plain,env);
   if(!result.ok||!await sendVoiceBytes(env,chatId,result.bytes)){
     await send(env,chatId,"🔊 پاسخ متنی ارسال شد، اما صدای فارسی آماده نشد: "+(result.error||"ارسال صوت به تلگرام ناموفق بود.")).catch(()=>{});
   }else if(result.truncated)await send(env,chatId,"نسخه صوتی کوتاه شده است؛ متن کامل در پیام قبلی است.").catch(()=>{});
@@ -167,7 +169,7 @@ async function handleVoiceCommand(env,chatId,arg){
   }
   if(arg==="test"){
     if(!cfg.ready)return send(env,chatId,"ابتدا سرویس صدای فارسی را در تنظیمات مینی‌اپ متصل کن.");
-    const result=await synthesizeVoice(cfg,"سلام! من ترندیفای هستم. بخش گفتگوی صوتی فارسی آماده است.");
+    const result=await synthesizeVoice(cfg,"سلام! من ترندیفای هستم. بخش گفتگوی صوتی فارسی آماده است.",env);
     const sent=result.ok?await sendVoiceBytes(env,chatId,result.bytes):false;
     return send(env,chatId,sent?"✅ تست ارسال صوت موفق بود.":"❌ تست صوت ناموفق: "+(result.error||"ارسال به تلگرام ناموفق بود."));
   }

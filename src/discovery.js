@@ -11,7 +11,10 @@ async function searchAcross(env,q){
   const variants=[q,...extras[kind].map(s=>q+" "+s)];
   if(kind==="lookup"&&/site:|فقط همین|^".+"$/i.test(q))variants.length=1;
   if(kind==="music")variants.splice(0,variants.length,q+" official",q+" site:music.apple.com");
-  const batches=await Promise.allSettled(variants.map(query=>webSearchRows(env,{query,max_results:7})));
+  const cfg=await limitsFor(env);
+  if(cfg.mode==="eco")variants.splice(kind==="shop"?2:1);
+  else if(cfg.mode==="balanced"&&kind==="lookup")variants.splice(2);
+  const batches=await Promise.allSettled(variants.map(query=>webSearchRows(env,{query,max_results:cfg.mode==="eco"?5:7,search_depth:cfg.mode==="eco"?"basic":"advanced",fresh:kind==="shop"})));
   const rows=[],seen=new Set(),domains=new Map(),failures=[];
   for(const b of batches)if(b.status==="rejected")failures.push("بخشی از جست‌وجو در دسترس نبود.");
   for(let i=0;i<8;i++)for(const b of batches){

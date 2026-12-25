@@ -1230,3 +1230,59 @@ test("invalid planner output falls back on second attempt with no external actio
  await c.runDurableJob(env,"123",id);tick(301000);await c.runDurableJob(env,"123",id);
  assert.equal(JSON.parse(sql.prepare("SELECT steps_json FROM durable_jobs").get().steps_json)[0].kind,"analysis");
 });
+
+test("parallel web reservations cannot overspend across requests or reset during a mode change",async()=>{
+ const {env,context:c,sql}=makeEnv();await c.ensureSchema(env);
+ await c.budgetCommand(c.usageScope(env),"123","/budget set ۲۰۰۰۰ ۵۰۰۰ ۲ ۱ ۱ ۱");
+ const all=await Promise.allSettled(Array.from({length:8},()=>c.reserveCost(c.usageScope(env),"web")));
+ assert.equal(all.filter(x=>x.status==="fulfilled").length,2);
+ await c.budgetCommand(c.usageScope(env),"123","/budget eco");
+ assert.equal(sql.prepare("select spent from budget_daily where kind='web'").get().spent,2);
+ assert.equal((await c.limitsFor(c.usageScope(env))).mode,"eco");
+ assert.equal(await c.budgetCommand(c.usageScope(env),"999","/budget max"),false);
+});
+test("token settlement credits only once; soft estimate retained without usage",async()=>{
+ const {env,context:c,sql}=makeEnv();await c.ensureSchema(env);let n=0;
+ env.AI={run:async()=>({response:"hello",usage:++n===1?{prompt_tokens:18,completion_tokens:2}:undefined})};
+ const scope=c.usageScope(env),route={id:"qwen",model:"test"};
+ await c.invokeModelRoute(scope,route,[],{max_tokens:100});assert.equal(scope.meter.spent.tokens,20);
+ await c.invokeModelRoute(scope,route,[],{max_tokens:100});assert.equal(scope.meter.spent.tokens,152);
+ const credit=await c.reserveCost(scope,"tokens",200);await credit(12);await credit(12);
+ const row=sql.prepare("select * from budget_daily where kind='tokens'").get();
+ assert.equal(row.spent,164);assert.equal(row.reported,32);assert.equal(row.calls,3);
+});
+test("each execution has a separate limit and refused attempts never reach inference",async()=>{
+ const {context:c,env}=makeEnv();await c.ensureSchema(env);
+ await c.budgetCommand(c.usageScope(env),"123","/budget set 3000 200 0 0 0 0");
+ const scope=c.usageScope(env);let count=0;
+ env.AI={run:async()=>{count++;return {response:"done"}}};
+ for(const x of [scope,scope,c.usageScope(env)])await c.callAI(x,[{role:"user",content:"test"}],{max_tokens:100});
+ assert.equal(count,2);
+ for(const k of ["images","speech","embeddings","web"])await assert.rejects(()=>c.reserveCost(scope,k),/budget/);
+});
+test("public cache encrypted and expires; prices and manual refresh always bypass",async()=>{
+ const {context:c,env,tick,sql}=makeEnv();await c.ensureSchema(env);env.VAULT_KEY="sample";let n=0;
+ c.uncachedSearchRows=async()=>[{text:"privateexcerpt",count:++n}];
+ const ask=(query,fresh=false)=>c.webSearchRows(c.usageScope(env),{query,fresh});
+ await ask("روش مطالعه");await ask("لطفا روش مطالعه");assert.equal(n,1);
+ assert.ok(!sql.prepare("select data from source_cache").get().data.includes("privateexcerpt"));
+ await ask("قیمت کالا");await ask("قیمت کالا");await ask("روش مطالعه",true);assert.equal(n,4);
+ tick(601000);await ask("روش مطالعه");assert.equal(n,5);
+});
+test("Tehran rollover and media limits",async()=>{
+ const {env,context:c,now,tick}=makeEnv();await c.ensureSchema(env);
+ tick(Date.parse("2026-12-20T20:29:59Z")-now());assert.equal(c.usageDay(),"2026-12-20");
+ const x=c.usageScope(env);await c.reserveCost(x,"images");await assert.rejects(()=>c.reserveCost(x,"images"));
+ tick(1000);assert.equal(c.usageDay(),"2026-12-21");
+});
+test("budget command and chat work via real Worker entry with a simulated provider",async()=>{
+ const {context:c,env,calls}=makeEnv();env.WEBHOOK_SECRET="pass";env.VAULT_KEY="test";let invoked=0;
+ env.AI={run:async()=>{invoked++;return {response:"سلام",usage:{total_tokens:30}}}};
+ let uid=0;
+ const ask=async text=>{const req=new Request("https://worker.example/",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":"pass","content-type":"application/json"},body:JSON.stringify({update_id:++uid,message:{message_id:uid,chat:{id:123},text}})});
+ const response=await c.__worker.fetch(req,env,{waitUntil(){}});assert.equal(response.status,200);return calls.at(-1).text};
+ assert.match(await ask("/budget"),/متعادل/);
+ assert.match(await ask("سلام"),/سلام/);assert.equal(invoked,1);
+ await ask("/budget set 0 0 0 0 0 0");
+ assert.match(await ask("سلام"),/budget/);assert.equal(invoked,1);
+});

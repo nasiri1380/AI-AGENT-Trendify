@@ -1,5 +1,6 @@
 export default {
   async fetch(request, env, ctx) {
+    env=usageScope(env);
     const u = new URL(request.url);
     if (u.pathname === "/app" || u.pathname === "/app/") return dashboardPage();
     if (u.pathname.startsWith("/api/dashboard/")) return dashboardApi(request, env, u, ctx);
@@ -73,6 +74,7 @@ export default {
 
       let text = String(msg.text || msg.caption || "").trim();
       ctx.waitUntil(typing(env, chatId));
+      if(!isVoiceMsg&&!isFileMsg&&!isImageMsg&&await budgetCommand(env,chatId,text))return new Response('OK');
       if(!isVoiceMsg&&!isFileMsg&&!isImageMsg&&await repairCommand(env,chatId,text))return new Response("OK");
       if((!isVoiceMsg||msg.audio&&/^\/saveaudio(?:\s|$)/i.test(text))&&await assistantRoute(env,chatId,msg,text))return new Response("OK");
       let voiceCfg=null;
@@ -201,6 +203,7 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
+    env=usageScope(env);
     ctx.waitUntil(
       (async () => {
         if (event.cron === "* * * * *" || event.cron === "*/1 * * * *" || event.cron === "*/5 * * * *") {
@@ -208,20 +211,21 @@ export default {
           // Each cron tick can advance one fenced, checkpointed stage. Independent of reminder delivery.
           if(env.OWNER_ID){
             await ensureSchema(env);
-            const background=await Promise.allSettled([drainInbox(env,String(env.OWNER_ID)),runDurableJob(env,String(env.OWNER_ID)),deliverJobResult(env,String(env.OWNER_ID)),deliverProactive(env)]);
+            const background=await Promise.allSettled([drainInbox(usageScope(env),String(env.OWNER_ID)),runDurableJob(usageScope(env),String(env.OWNER_ID)),deliverJobResult(env,String(env.OWNER_ID)),deliverProactive(env)]);
             for(const job of background)if(job.status==="rejected")console.error("durable background job failed");
           }
           // Keep heavier jobs on their previous five-minute cadence, independently of delivery.
           const tick = Number(event.scheduledTime) || Date.now();
           if (event.cron === "*/5 * * * *" || Math.floor(tick / 60000) % 5 === 0) {
             await ensureSchema(env);
-            const jobs=await Promise.allSettled([runDueAutomations(env,tick),materializePlannerRoutines(env,tick),refreshRecallIndex(env,String(env.OWNER_ID||"")),runProactive(env,tick)]);
+            const jobs=await Promise.allSettled([runDueAutomations(usageScope(env),tick),materializePlannerRoutines(env,tick),refreshRecallIndex(usageScope(env),String(env.OWNER_ID||"")),runProactive(usageScope(env),tick)]);
             for(const job of jobs)if(job.status==="rejected")console.error("scheduled background job failed");
           }
         }
         if (!event.cron || event.cron === "0 2 * * *") {
           await ensureSchema(env);
           await env.DB.prepare("DELETE FROM source_cache WHERE expires<=?").bind(Date.now()).run();
+          await env.DB.prepare("DELETE FROM budget_daily WHERE day<date('now','-90 days')").run();
           await nightlyMaintenance(env, event.scheduledTime);
           await env.DB.prepare("DELETE FROM processed_updates WHERE created_at < ?")
             .bind(Date.now() - 7 * 86400000).run();

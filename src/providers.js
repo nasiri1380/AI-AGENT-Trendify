@@ -122,7 +122,7 @@ async function modelSnapshot(env){
   }));
   return {preferred,route,defaultRoute:MODEL_ORDER,availableRoute,active:availableRoute[0]||null,items};
 }
-async function invokeModelRoute(env,route,messages,opts){
+async function rawModelRoute(env,route,messages,opts){
   const modelOpts={...opts,model:route.model};
   if(route.id==="deepseek")return callProvider({url:env.KAYA_API_URL||KAYA_API_URL_DEFAULT,key:route.key,model:route.model},messages,opts,1);
   if(route.id==="qwen")return callWorkersAI(env,messages,modelOpts);
@@ -204,7 +204,10 @@ async function callAIInner(env, messages, opts = {}) {
   const hasImage=messages.some(m=>Array.isArray(m.content)&&m.content.some(part=>part?.type==="image_url"||part?.type==="input_image"));
   const [routes,preferred]=await Promise.all([loadModelRoutes(env),modelPreference(env)]);
   let order=await smartOrder(env,orderedModels(preferred).map(id=>routes.find(r=>r.id===id)).filter(r=>!hasImage||r.vision),preferred,opts.task_kind);
-  if(preferred==="auto")order=await repairOrder(env,order);
+  if(preferred==="auto"){
+    if(opts.shortChat&&order.some(r=>r.id==="qwen"&&r.ready))order.sort((a,b)=>Number(b.id==="qwen")-Number(a.id==="qwen"));
+    order=await repairOrder(env,order);
+  }
   if(opts.reviewOf)order.sort((a,b)=>Number(a.id===opts.reviewOf)-Number(b.id===opts.reviewOf));
   const failures=[],attempts=[];
   const withinBudget=()=>!opts.deadline_ms||Date.now()+500<opts.deadline_ms;
@@ -230,7 +233,7 @@ async function callAIInner(env, messages, opts = {}) {
     attempts.push(route.short);
     // Prevent token accounting from a failed attempt contaminating the next model.
     if(opts.trace)delete opts.trace.usage;
-    const packed=packContext(messages,route.id);
+    const packed=packContext(messages,route.id,(await limitsFor(env)).mode==="eco"&&!opts.planner_protocol);
     let result=await invokeModelRoute(env,route,packed,routeOpts);
     if(isAIError(result)&&/HTTP 413|context_length_exceeded/i.test(result)&&withinBudget()&&!hasImage){
       const reduced=packContext(messages,route.id,true);
@@ -245,6 +248,7 @@ async function callAIInner(env, messages, opts = {}) {
       result=await invokeModelRoute(env,route,retry,{...routeOpts,timeout_ms:Math.min(9000,opts.deadline_ms-Date.now()),max_tokens:Math.min(6000,Math.max(1200,(opts.max_tokens||1500)*2))});
       await repairCount(env,"completion",isAIError(result)?"exhausted":"recovered");
     }
+    if(isAIError(result)&&result.includes("/budget"))return result;
     let protocolInvalid=false;
     if(opts.planner_protocol&&!isAIError(result)){
       const parsed=parseJSON(result),types=["read","answer","clarify","execute","draft"];
@@ -294,6 +298,7 @@ async function callWorkersAI(env, messages, opts = {}) {
         timer = setTimeout(() => reject(new Error("Workers AI inference timeout")), timeoutMs);
       })
     ]);
+    recordModelTokens(opts,result?.usage);
     const message = result?.choices?.[0]?.message;
     const rawContent = message?.content ?? result?.response ?? result?.generated_text;
     const content = typeof rawContent === "string"
@@ -367,6 +372,7 @@ async function callProvider(cfg, messages, opts, attempts) {
       }
       let data = null;
       try { data = JSON.parse(text); } catch {}
+      recordModelTokens(opts,data?.usage);
       const message = data?.choices?.[0]?.message;
       const rawContent = message?.content;
       const content = typeof rawContent === "string"

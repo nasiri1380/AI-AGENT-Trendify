@@ -85,6 +85,7 @@ function webPassages(body,focus,budget=3600){
   return {text:text.slice(0,budget),score:spans[0]?.score||0};
 }
 async function webProvider(env,path,payload,ms){
+  await reserveCost(env,'web');
   const headers={"Content-Type":"application/json"};
   if(env.TAVILY_API_KEY)headers.Authorization="Bearer "+env.TAVILY_API_KEY;
   else headers["X-Tavily-Access-Mode"]="keyless";
@@ -101,7 +102,7 @@ function siteMatch(host,domain){return host===domain||host.endsWith("."+domain)}
 function siteList(list){
   return [...new Set((Array.isArray(list)?list:[]).map(x=>webSafeURL("https://"+String(x).trim())?.hostname).filter(Boolean))].slice(0,12);
 }
-async function webSearchRows(env,options){
+async function uncachedSearchRows(env,options){
   let query=String(options.query||"").trim().slice(0,400);
   if(!query||redactRecall(query)!==query)throw Error("عبارت عمومی و بدون رمز بفرست.");
   const domains=[...(options.include_domains||[])];
@@ -135,7 +136,7 @@ async function webSearchRows(env,options){
   }
   try{ingest(await webProvider(env,"search",req,9500))}
   catch(e){
-    if(/HTTP (?:40[13]|429|432)/.test(e.message))throw e;
+    if(/budget|HTTP (?:40[13]|429|432)/.test(e.message))throw e;
     ingest(await webProvider(env,"search",{...req,include_raw_content:false,max_results:5},5500));
   }
   const alt=focus.words.join(" ");

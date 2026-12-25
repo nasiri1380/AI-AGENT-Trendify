@@ -22,6 +22,7 @@ async function imageStudio(env,chat,msg,prompt,edit){
     form.append("prompt",(edit?"Edit image 0. Preserve all details outside requested changes. ":"")+prompt.slice(0,1800));
     form.append("width",String(width));form.append("height",String(height));
     const body=new Response(form);
+    try{await reserveCost(env,"images")}catch(e){return send(env,chat,e.message)}
     const out=await env.AI.run("@cf/black-forest-labs/flux-2-klein-9b",{multipart:{body:body.body,contentType:body.headers.get("content-type")}});
     const bytes=fromB64(out.image),png=bytes[0]===137;
     if(!png&&bytes[0]!==255&&bytes[0]!==82)throw Error();
@@ -41,7 +42,7 @@ async function followUpTick(env,day,now){
   if(jobs.length&&(await proactiveConfig(env)).overdue)await enqueueProactive(env,"stalled:"+day,"tasks","کارهای متوقف بیش از یک روز · "+jobs.map(j=>JOB_LABELS[j.status]+" "+j.n).join("، ")+"\n/tasks",now);
   const q=await getSetting(env,"watch_query");
   if(!q||!await proactiveSlot(env,"watch:"+day,now))return;
-  const hits=(await webSearchRows(env,{query:q})).slice(0,3);
+  const hits=(await webSearchRows(env,{query:q,fresh:true})).slice(0,3);
   if(!hits.length)return;
   const sig=await plannerHash(hits.map(x=>x.url+x.text.slice(0,300)).sort().join("\n"));
   if(await getSetting(env,"watch_sig")===sig||await getSetting(env,"watch_query")!==q)return;
