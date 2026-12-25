@@ -98,6 +98,7 @@ async function backupToGitHub(env, prefix = "") {
   };
   files["workspaces.json"]=JSON.stringify((await env.DB.prepare("SELECT * FROM workspaces WHERE owner=?").bind(String(env.OWNER_ID)).all()).results);
   files["relations.json"]=JSON.stringify((await env.DB.prepare("SELECT key,value FROM settings WHERE key LIKE 'graph:%'").all()).results);
+  files["recipes.json"]=JSON.stringify((await env.DB.prepare("SELECT id,title,data,created FROM repair_recipes").all()).results);
   await sealBackup(env,prefix,files);
 
 
@@ -136,6 +137,9 @@ async function restoreFromGitHub(env) {
   const snapshot=await openBackup(env);
   const read=(env,path)=>snapshot?(Object.hasOwn(snapshot,path)?{text:snapshot[path]}:null):ghRead(env,path);
   for(const row of JSON.parse(snapshot?.["relations.json"]||"[]"))if(row.key?.startsWith("graph:")&&typeof row.value==="string")stmts.push(env.DB.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)").bind(row.key,row.value));
+  for(const row of JSON.parse(snapshot?.["recipes.json"]||"[]")){
+    if(/^[a-f0-9]{8}$/.test(row.id)&&validRecipe(jobJSON(row.data,null)))stmts.push(env.DB.prepare("INSERT OR IGNORE INTO repair_recipes(id,title,data,created,enabled) VALUES(?,?,?,?,0)").bind(row.id,row.title,row.data,row.created));
+  }
   if(snapshot)await restoreWorkspace(env,snapshot,stmts);
   const [personaFile, memFile, memoriesJson, skillsJson, personasJson, agentMemoriesJson, automationsJson, modelsJson] = await Promise.all([
     read(env, "persona.md"), read(env, "memories.md"), read(env, "memories.json"),

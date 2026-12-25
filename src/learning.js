@@ -147,6 +147,7 @@ ${skills.results.map((s) => `${s.name}: ${s.instructions}`).join("\n")}`;
     env.DB.prepare("DELETE FROM proactive_outbox WHERE created_at<?").bind(Date.now()-14*86400000)
   ]).catch(()=>{});
 
+  await env.DB.prepare("DELETE FROM repair_counts WHERE last_at<?").bind(Date.now()-30*86400000).run().catch(()=>{});
   await backupToGitHub(env).catch((e) => console.error("backup failed", e));
 
   // جمعه‌ها (UTC) گزارش هفتگی

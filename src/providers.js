@@ -203,7 +203,8 @@ async function callAI(env, messages, opts = {}) {
 async function callAIInner(env, messages, opts = {}) {
   const hasImage=messages.some(m=>Array.isArray(m.content)&&m.content.some(part=>part?.type==="image_url"||part?.type==="input_image"));
   const [routes,preferred]=await Promise.all([loadModelRoutes(env),modelPreference(env)]);
-  const order=await smartOrder(env,orderedModels(preferred).map(id=>routes.find(r=>r.id===id)).filter(r=>!hasImage||r.vision),preferred,opts.task_kind);
+  let order=await smartOrder(env,orderedModels(preferred).map(id=>routes.find(r=>r.id===id)).filter(r=>!hasImage||r.vision),preferred,opts.task_kind);
+  if(preferred==="auto")order=await repairOrder(env,order);
   if(opts.reviewOf)order.sort((a,b)=>Number(a.id===opts.reviewOf)-Number(b.id===opts.reviewOf));
   const failures=[],attempts=[];
   const withinBudget=()=>!opts.deadline_ms||Date.now()+500<opts.deadline_ms;
@@ -237,6 +238,12 @@ async function callAIInner(env, messages, opts = {}) {
         await recordProviderEvent(env,route.event,route.model,false,Date.now()-started,result);
         result=await invokeModelRoute(env,route,reduced,routeOpts);
       }
+    }
+    if(isAIError(result)&&/completion token limit/i.test(result)&&!hasImage&&opts.deadline_ms-Date.now()>5000){
+      await repairCount(env,"completion","retry");
+      const retry=[...packed,{role:"user",content:"The response exceeded the output limit. Give a shorter complete response to the original request, preserving its required format. Do not omit closing delimiters."}];
+      result=await invokeModelRoute(env,route,retry,{...routeOpts,timeout_ms:Math.min(9000,opts.deadline_ms-Date.now()),max_tokens:Math.min(6000,Math.max(1200,(opts.max_tokens||1500)*2))});
+      await repairCount(env,"completion",isAIError(result)?"exhausted":"recovered");
     }
     let protocolInvalid=false;
     if(opts.planner_protocol&&!isAIError(result)){
@@ -298,7 +305,7 @@ async function callWorkersAI(env, messages, opts = {}) {
     if (message?.tool_calls?.length) {
       return `${AI_ERR} Workers AI returned native tool_calls without text; Trendify expects its ###TOOL### text protocol`;
     }
-    if(result?.choices?.[0]?.finish_reason==="length"){
+    if(["length","max_tokens"].includes(result?.choices?.[0]?.finish_reason||result?.finish_reason)){
       recordModelTokens(opts,result?.usage);
       return `${AI_ERR} Workers AI completion token limit reached before a final answer`;
     }
@@ -370,7 +377,7 @@ async function callProvider(cfg, messages, opts, attempts) {
       if (res.ok && content.trim() && !["length","max_tokens"].includes(data?.choices?.[0]?.finish_reason)) {recordModelTokens(opts,data?.usage);return content;}
       if (res.ok && message?.tool_calls?.length) {
         last = "provider returned native tool_calls, but no compatible tool-call payload was supplied";
-      } else if(res.ok && data?.choices?.[0]?.finish_reason==="length"){
+      } else if(res.ok && ["length","max_tokens"].includes(data?.choices?.[0]?.finish_reason)){
         recordModelTokens(opts,data?.usage);
         last="completion token limit reached before a final answer";
       } else if(res.ok){

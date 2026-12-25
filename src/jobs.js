@@ -66,6 +66,7 @@ function validJobPlan(raw,allowWeb){
 }
 async function failJobStep(env,row,token,message){
   const now=Date.now(),attempts=row.attempts+1;
+  await repairCount(env,"job",attempts>=JOB_RETRIES?"exhausted":"retry");
   await env.DB.prepare("UPDATE durable_jobs SET status=?,attempts=?,error=?,lease_token=NULL,lease_until=NULL,next_run=?,updated_at=? WHERE id=? AND status='running' AND lease_token=?")
     .bind(attempts>=JOB_RETRIES?"failed":"queued",attempts,message,now+Math.min(300000,30000*2**attempts),now,row.id,token).run();
 }
@@ -95,6 +96,11 @@ async function runDurableJob(env,chatId,id=null,now=Date.now()){
     if(!steps.length){
       const plan=await callAI(env,[{role:"system",content:"You plan durable personal assistant tasks. Respond only JSON {steps:[{title,kind:'analysis' or 'research' or 'read_url',instruction}]}. 1-5 concrete stages; user language. Do not invent actions or claim they were done. Research is public web search and read_url (instruction must be a public http(s) URL) only when allowed. No writes, execution, credentials, private service access or other external side effects. For action requests plan a draft and clearly explain owner approval is needed."},{role:"user",content:JSON.stringify({request:row.prompt,publicWebAllowed:!!row.allow_web})}],{...opts,max_tokens:1000});
       if(isAIError(plan))throw Error("model");
+      if(!validJobPlan(plan,!!row.allow_web)&&row.attempts>0){
+        const fallback=[{title:"بررسی مستقیم",kind:row.allow_web?"research":"analysis",instruction:row.prompt},{title:"بازبینی و جمع‌بندی",kind:"summary",instruction:"نتیجه را بر اساس داده‌های موجود کنترل کن."}];
+        await repairCount(env,"planning","fallback");
+        return jobCheckpoint(env,row,token,{status:"queued",steps:fallback,outputs:[],step:0,model:trace.used});
+      }
       const valid=validJobPlan(plan,!!row.allow_web);if(!valid)throw Error("plan");
       if(row.allow_web&&!valid.some(s=>s.kind==="research"||s.kind==="read_url")){
         if(valid.length>=JOB_MAX_STEPS)valid.shift();
@@ -154,6 +160,7 @@ async function runDurableJob(env,chatId,id=null,now=Date.now()){
     const next=row.step_index+1,done=next>=steps.length;
     outputs[row.step_index]={links:evidenceLinks(context.split("\n").filter(l=>l.startsWith("URL: ")).join("\n")+(context&&step.kind==="read_url"&&toolOutcome(context)?" "+step.instruction:"")),text:result,model:trace.used||"",ts:Date.now()};
     const saved=await jobCheckpoint(env,row,token,{status:done?"done":"queued",steps,outputs,step:next,result:done?result:null,model:trace.used||row.model});
+    if(saved&&row.attempts)await repairCount(env,"job","recovered");
     if(saved&&done&&row.kind==="chat"){
       // Keep shared history, but do not reintroduce messages after a concurrent /reset.
       await env.DB.batch(["user","assistant"].map(role=>env.DB.prepare("INSERT INTO messages(chat_id,role,content,created_at) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM durable_jobs WHERE id=? AND chat_id=? AND status='done')").bind(String(chatId),role,role==="user"?row.prompt:result,Date.now(),row.id,String(chatId)))).then(()=>archiveOldMessages(env,String(chatId))).catch(()=>{});

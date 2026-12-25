@@ -8,74 +8,35 @@ async function requestImprovementApproval(env, chatId, tool) {
   const testPlan=String(tool.test_plan||"").trim().slice(0,1600);
   const files=Array.isArray(tool.files)?tool.files.slice(0,5):[];
   if(!title||!summary||!testPlan||!files.length)return {text:"پیشنهاد ناقص است؛ عنوان، شرح، برنامه آزمون و حداقل یک فایل لازم است.",markup:null};
-  const mirrorPaths=["ai.js","AIUPDATE.js","ai (7).js"];
-  if(files.some(file=>mirrorPaths.includes(String(file?.path||"")))){
-    const chosen=files.filter(file=>mirrorPaths.includes(String(file?.path||"")));
-    if(chosen.length!==3||new Set(chosen.map(file=>JSON.stringify(file.edits))).size!==1)return {text:"برای حفظ همگامی، هر سه فایل ai.js، AIUPDATE.js و ai (7).js را با ویرایش‌های یکسان در یک پیشنهاد قرار بده.",markup:null};
-  }
+  if(files.some(file=>!repairModules.some(m=>file.path==="src/"+m+".js")))return {text:"تغییر فقط در ماژول‌های مجاز src امکان‌پذیر است."};
   let editsTotal=0;
   for(const file of files){
-    const path=String(file?.path||"");
-    if((!mirrorPaths.includes(path)&&!/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]{1,160}$/.test(path))||/(^|\/)(\.env[^/]*|secrets?[^/]*|credentials?[^/]*|.*\.pem|.*\.key)$/i.test(path)||path.startsWith(".github/workflows/"))return {text:"مسیر فایل مجاز نیست: "+path,markup:null};
     if(!Array.isArray(file.edits)||!file.edits.length||file.edits.length>20)return {text:"برای هر فایل ۱ تا ۲۰ ویرایش FIND/REPLACE لازم است.",markup:null};
     editsTotal+=file.edits.length;
     for(const edit of file.edits)if(typeof edit?.find!=="string"||!edit.find||typeof edit?.replace!=="string"||edit.find.length>20000||edit.replace.length>30000)return {text:"ساختار یکی از ویرایش‌ها نامعتبر یا بیش از حد بزرگ است.",markup:null};
   }
   if(editsTotal>40)return {text:"حداکثر ۴۰ ویرایش در یک پیشنهاد مجاز است.",markup:null};
+  const preview=files.map(f=>f.path+"\n"+f.edits.map(e=>"− "+e.find+"\n＋ "+e.replace).join("\n")).join("\n\n");
+  if(preview.length>10000)return {text:"تغییر را به چند بخش کوچک‌تر تقسیم کن."};
+  const expected=tool.pinned||(await githubRepoRequest(env,"git/ref/heads/main")).object.sha;
+  if(!/^[a-f0-9]{40}$/.test(expected))return {text:"نسخه پایه مشخص نشد."};
   const id=crypto.randomUUID().replace(/-/g,"").slice(0,16),now=Date.now();
   await env.DB.prepare("INSERT INTO improvement_proposals(id,title,summary,risk,test_plan,files_json,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'awaiting_approval',?,?)")
     .bind(id,title,summary,risk,testPlan,JSON.stringify(files),now,now).run();
-  const pendingId=await createPending(env,chatId,"improvement",{proposalId:id});
+  const pendingId=await createPending(env,chatId,"improvement",{proposalId:id,expected});
   await saveMessage(env,chatId,"assistant","(منتظر تأیید مالک برای ساخت Pull Request بهبود)\n"+LEARN_MARK+" {}");
-  return {text:"🛠 پیشنهاد تغییر آماده بررسی است\n\n"+title+"\n"+summary+"\n\nریسک: "+(risk||"مشخص نشده")+"\n\nبرنامه آزمون: "+testPlan+"\n\nپس از تأیید، فقط یک شاخه و Pull Request ساخته می‌شود؛ انتشار مستقیم انجام نمی‌شود.",markup:buttons(pendingId,"✅ ساخت Pull Request","❌ رد پیشنهاد")};
+  return {text:"🛠 پیشنهاد تغییر آماده بررسی است\n\n"+title+"\n"+summary+"\n\nریسک: "+(risk||"مشخص نشده")+"\n\nبرنامه آزمون: "+testPlan+"\n\n"+expected.slice(0,8)+"\n"+preview+"\n\nپس از تأیید، فقط یک شاخه و Pull Request ساخته می‌شود؛ انتشار مستقیم انجام نمی‌شود.",markup:buttons(pendingId,"✅ ساخت Pull Request","❌ رد پیشنهاد")};
 }
 
 async function githubRepoRequest(env,path,init={}) {
   const codeRepo=String(env.CODE_REPO||"nasiri1380/AI-AGENT-Trendify");
   if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(codeRepo))throw new Error("CODE_REPO نامعتبر است");
   const res=await fetch("https://api.github.com/repos/"+codeRepo+"/"+path,{
-    ...init,headers:{Authorization:"Bearer "+env.GITHUB_TOKEN,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"trendify-agent",...(init.headers||{})}
+    signal:AbortSignal.timeout(12000),redirect:"error",...init,headers:{Authorization:"Bearer "+env.GITHUB_TOKEN,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"trendify-agent",...(init.headers||{})}
   });
   const raw=await res.text();let data={};try{data=raw?JSON.parse(raw):{}}catch{}
   if(!res.ok)throw new Error("GitHub API HTTP "+res.status+": "+String(data.message||raw).slice(0,300));
   return data;
-}
-
-async function createImprovementPR(env, proposal) {
-  const id=String(proposal.id),branch="trendify-improvement-"+id;
-  const repo=await githubRepoRequest(env,"");
-  const base=String(repo.default_branch||"main");
-  const ref=await githubRepoRequest(env,"git/ref/heads/"+encodeURIComponent(base));
-  const baseSha=ref.object?.sha;
-  if(!baseSha)throw new Error("شاخه اصلی یا commit پایه پیدا نشد.");
-  await githubRepoRequest(env,"git/refs",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ref:"refs/heads/"+branch,sha:baseSha})});
-  try {
-    const files=JSON.parse(proposal.files_json||"[]");
-    let changed=0;
-    for(const file of files){
-      const path=String(file.path);
-      const current=await githubRepoRequest(env,"contents/"+path.split("/").map(encodeURIComponent).join("/")+"?ref="+encodeURIComponent(base));
-      if(!current.content||!current.sha)throw new Error("فایل برای ویرایش پیدا نشد: "+path);
-      const original=b64dec(current.content);
-      let content=original;
-      for(const edit of file.edits){
-        const count=content.split(edit.find).length-1;
-        if(count!==1)throw new Error("متن FIND باید دقیقاً یک‌بار در "+path+" وجود داشته باشد؛ تعداد فعلی: "+count);
-        content=content.replace(edit.find,()=>edit.replace);
-      }
-      if(content===original)continue;
-      if(content.length>900000)throw new Error("فایل پس از ویرایش از سقف پشتیبانی‌شده GitHub Contents بیشتر است: "+path);
-      await githubRepoRequest(env,"contents/"+path.split("/").map(encodeURIComponent).join("/"),{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:"agent improvement: "+proposal.title,content:b64enc(content),sha:current.sha,branch})});
-      changed++;
-    }
-    if(!changed)throw new Error("هیچ تغییری برای ثبت پیدا نشد.");
-    const body="## خلاصه\n"+proposal.summary+"\n\n## ریسک‌ها\n"+(proposal.risk||"مشخص نشده")+"\n\n## برنامه آزمون\n"+proposal.test_plan+"\n\n---\nاین PR توسط AI Agent Trendify ساخته شده است. قبل از ادغام، تغییرات و نتیجه CI را بازبینی کنید. این عامل به‌صورت خودکار merge یا deploy نمی‌کند.";
-    const pr=await githubRepoRequest(env,"pulls",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({title:"[Trendify] "+proposal.title,head:branch,base,body})});
-    return {url:pr.html_url,number:pr.number,branch};
-  } catch(e) {
-    await githubRepoRequest(env,"git/refs/heads/"+encodeURIComponent(branch),{method:"DELETE"}).catch(()=>{});
-    throw e;
-  }
 }
 
 async function createPending(env, chatId, kind, payload) {
@@ -124,6 +85,18 @@ async function handleCallback(env, cq) {
   const payload = JSON.parse(row.payload);
   if (act !== "ap" && row.kind !== "improvement" && row.kind !== "rollback" && row.kind !== "restore") return send(env, chatId, "لغو شد ❌");
 
+  if(row.kind==="forgetflow"){
+    await env.DB.prepare("DELETE FROM repair_recipes WHERE id=?").bind(payload.id).run();
+    return send(env,chatId,"فرایند حذف شد.");
+  }
+  if(row.kind==="recipe"){
+    if(!validRecipe(payload))return send(env,chatId,"تعریف نامعتبر است.");
+    const rid=crypto.randomUUID().slice(0,8);
+    const installed=await env.DB.prepare("INSERT INTO repair_recipes(id,title,data,enabled,created) SELECT ?,?,?,1,? WHERE (SELECT count(*) FROM repair_recipes)<100").bind(rid,payload.title,JSON.stringify(payload),Date.now()).run();
+    if(!installed.meta.changes)return send(env,chatId,"ظرفیت ۱۰۰ فرایند تکمیل شده است. یکی را با /forgetflow شناسه حذف کن.");
+    await repairCount(env,"recipe","installed");
+    return send(env,chatId,"فرایند فعال شد.\n/use "+rid+" متن ورودی\n/disable "+rid);
+  }
   if (row.kind === "restore") {
     if (act !== "ap") return send(env, chatId, "بازگردانی لغو شد؛ هیچ داده‌ای تغییر نکرد.");
     try {
@@ -159,10 +132,12 @@ async function handleCallback(env, cq) {
       await env.DB.prepare("UPDATE improvement_proposals SET status='rejected',updated_at=? WHERE id=?").bind(Date.now(),proposal.id).run();
       return send(env,chatId,"پیشنهاد بهبود رد شد.");
     }
+    const claimPR=await env.DB.prepare("UPDATE improvement_proposals SET status='creating',updated_at=? WHERE id=? AND status='awaiting_approval'").bind(Date.now(),proposal.id).run();
+    if(!claimPR.meta.changes)return send(env,chatId,"پیشنهاد قبلاً پردازش شده است.");
     try{
-      const pr=await createImprovementPR(env,proposal);
+      const pr=await publishRepair(env,proposal,payload.expected);
       await env.DB.prepare("UPDATE improvement_proposals SET status='pr_open',pr_url=?,pr_number=?,updated_at=? WHERE id=?").bind(pr.url,pr.number,Date.now(),proposal.id).run();
-      return send(env,chatId,"Pull Request ساخته شد ✅\n"+pr.url+"\n\nپس از بررسی تغییرات و موفقیت آزمون‌های CI، ادغام را خودت انجام بده. انتشار خودکار انجام نشده است.");
+      return send(env,chatId,"پیش‌نویس Pull Request ساخته شد ✅\n"+pr.url+"\n/checkpr "+pr.number+"\n\nپس از بررسی تغییرات و موفقیت آزمون‌های CI، ادغام را خودت انجام بده. انتشار خودکار انجام نشده است.");
     }catch(e){
       await env.DB.prepare("UPDATE improvement_proposals SET status='failed',risk=?,updated_at=? WHERE id=?").bind((proposal.risk+"\nخطا: "+String(e?.message||e)).slice(0,1400),Date.now(),proposal.id).run();
       return send(env,chatId,"ساخت Pull Request ناموفق بود: "+String(e?.message||e).slice(0,500));

@@ -146,7 +146,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
       if (rc.error) result = rc.error;
       else return await requestCodeApproval(env, chatId, rc);
     } else if (tool.tool === "propose_patch") {
-      return await requestImprovementApproval(env, chatId, tool);
+      return await requestImprovementApproval(env, chatId, {...tool,pinned:null}).catch(()=>({text:"دسترسی به نسخه پایه GitHub امکان‌پذیر نیست. پیشنهاد ثبت نشد."}));
     } else if (tool.tool === "personal_planner" && isPlannerMutation(tool.action) && (image||file||!plannerOperationAllowed(plannerSanitizeOperation(tool)||{action:String(tool.action)},plannerPermissions(userText))||toolsUsed.some(x=>!["personal_planner","send_file"].includes(x)))) {
       const id=await createPending(env,chatId,"planner",tool);
       return {text:"🔐 این عمل برنامه‌ریز پس از پردازش داده خارجی به تأیید نیاز دارد:\n"+JSON.stringify(tool).slice(0,1400),markup:buttons(id,"✅ اجرا","❌ لغو")};
@@ -230,6 +230,18 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
     (trace.didFallback ? "↩️ (از مسیر پشتیبان استفاده شد)\n" : "") +
     "\n" + finalReply + proposal;
   if (applied.summary.length && showLearn !== "0") out += `\n\n🧠 ${applied.summary.join(" · ")}`;
+  if(!markup&&!isSystem&&!file&&!image&&!voice&&/نمی[‌ ]?توانم|نمی[‌ ]?تونم|ابزار.*ندارم|قابلیت.*ندارم|پشتیبانی نمی/.test(finalReply)){
+    await repairCount(env,"assistant","gap");
+    if(!toolsUsed.length&&!sentFiles.length&&!proposal){
+      const rescued=await rescueText(env,chatId,userText,started).catch(()=>null);
+      if(rescued){
+        await saveMessage(env,scope,"assistant",rescued.text).catch(()=>{});
+        return rescued;
+      }
+    }
+    out+="\n\nبرای ساخت فرایند متنی /develop یا برای بررسی تغییر کد /fix و شرح نیازت را بفرست.";
+    markup={inline_keyboard:[[nav("ترمیم و توسعه","doctor")]]};
+  }
   return { text: out, markup, voiceText:finalReply };
 }
 

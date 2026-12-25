@@ -30,11 +30,13 @@ async function panel(env,chatId,key="home",id="",mid){
       text=title+"\n"+tip+"\n\nروی این پیام ریپلای کن.";
       rows=[[nav("کارهای من","jobs"),nav("جست‌وجو","discover"),...back]];break;
     }
+    case "doctor":
+      text=await repairReport(env);rows=[homeRow()];if(text.length>3900)return send(env,chatId,text,{inline_keyboard:rows});break;
     case "tools":
       text="ابزارها\nبرای شروع، یکی از گزینه‌ها رو انتخاب کن.";
       rows=[[nav("🔍 جستجوی وب","search","primary"),nav("📄 خواندن لینک","read")],[nav("🔎 تحقیق با منبع","research"),nav("🧩 تیم تخصصی","team")],
         [nav("📁 پروژه‌ها","projects"),nav("🧠 حافظه","memory")],
-        [nav("🗓 برنامه‌ریزی","plan"),nav("⚙️ مدل‌ها","models")],back];break;
+        [nav("🗓 برنامه‌ریزی","plan"),nav("⚙️ مدل‌ها","models")],[nav("ترمیم و توسعه","doctor")],back];break;
     case "models":{
       const s=await modelSnapshot(env);
       text="مدل‌ها  ·  "+(s.preferred==="auto"?"انتخاب خودکار بر اساس عملکرد":"انتخاب دستی")+"\n"+s.items.map(x=>(x.ready?"🟢 ":"⚪ ")+x.name).join("\n")+"\n\nبرای انتخاب دستی از /model و برای مشاهده آمار از /experience استفاده کن.";
@@ -112,7 +114,7 @@ async function panel(env,chatId,key="home",id="",mid){
   return send(env,chatId,text,reply_markup);
 }
 async function startPanel(env,chatId){
-  const commands=[["start","خانه"],["shop","مقایسه خرید"],["pdf","جستجوی سند"],["music","کتابخانه موسیقی"],["image","ساخت تصویر"],["edit","ویرایش عکس"],["facts","روابط حافظه"],["watch","پایش روزانه"],["repo","تغییرات گیت‌هاب"],["free","زمان‌های آزاد"],["agenda","برنامه و تحلیل زمان"],["missions","مأموریت‌ها"],["fixed","برنامه ثابت"],["overdue","عقب‌افتاده‌ها"],["search","جستجوی وب"],["read","خواندن صفحه"],["tasks","کارهای من"],["project","پروژه‌ها"],["calendar","تقویم"],["model","مدل‌ها"],["dashboard","داشبورد"],["help","راهنمای کامل"]].map(([command,description])=>({command,description}));
+  const commands=[["start","خانه"],["doctor","سلامت و ترمیم"],["develop","ساخت فرایند متنی"],["fix","پیشنهاد اصلاح کد"],["shop","مقایسه خرید"],["pdf","جستجوی سند"],["music","کتابخانه موسیقی"],["image","ساخت تصویر"],["edit","ویرایش عکس"],["facts","روابط حافظه"],["watch","پایش روزانه"],["repo","تغییرات گیت‌هاب"],["free","زمان‌های آزاد"],["agenda","برنامه و تحلیل زمان"],["missions","مأموریت‌ها"],["fixed","برنامه ثابت"],["overdue","عقب‌افتاده‌ها"],["search","جستجوی وب"],["read","خواندن صفحه"],["tasks","کارهای من"],["project","پروژه‌ها"],["calendar","تقویم"],["model","مدل‌ها"],["dashboard","داشبورد"],["help","راهنمای کامل"]].map(([command,description])=>({command,description}));
   await Promise.allSettled([tg(env,"setMyCommands",{scope:{type:"chat",chat_id:chatId},commands}),tg(env,"setChatMenuButton",{chat_id:chatId,menu_button:{type:"web_app",text:"داشبورد",web_app:{url:APP_URL}}})]);
   return panel(env,chatId);
 }

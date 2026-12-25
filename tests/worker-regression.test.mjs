@@ -83,12 +83,15 @@ test("overlap and recovery buffer cannot be bypassed by concurrent inserts",asyn
   assert.equal(await insert("c",start+3600000,start+7200000,"study"),false);
   assert.equal(await insert("d",start+5400000,start+7200000,"study"),true);
 });
-test("propose_patch parser and mirror-file approval work",async()=>{
+test("propose_patch refuses built mirrors and presents exact pinned source edits",async()=>{
   const t=makeEnv();await t.context.ensureSchema(t.env);
   assert.equal(t.context.parseToolCall('###TOOL### {"tool":"propose_patch","title":"test"}').tool,"propose_patch");
   assert.equal(t.context.parseToolCall('<tool_call>{"name":"propose_patch","arguments":{}}</tool_call>').tool,"propose_patch");
   const files=["ai.js","AIUPDATE.js","ai (7).js"].map(path=>({path,edits:[{find:"old",replace:"new"}]}));
-  const res=await t.context.requestImprovementApproval(t.env,"123",{title:"test",summary:"test",test_plan:"test",files});
+  const proposal={title:"test",summary:"test",test_plan:"test",files,pinned:"a".repeat(40)};
+  assert.equal((await t.context.requestImprovementApproval(t.env,"123",proposal)).markup,undefined);
+  const res=await t.context.requestImprovementApproval(t.env,"123",{...proposal,files:[{...files[0],path:"src/navigation.js"}]});
+  assert.match(res.text,/src\/navigation.js/);assert.match(res.text,/＋ new/);
   assert.match(res.text,/پیشنهاد تغییر آماده/);assert.ok(res.markup);
   assert.equal(t.sql.prepare("SELECT count(*) n FROM improvement_proposals").get().n,1);
 });
@@ -1158,4 +1161,72 @@ test("adaptive planner cannot create an event on the wrong explicitly requested 
   t.context.callAI=async()=>JSON.stringify({type:"execute",operations:[{action:"create_events",items:[{title:"درس",start_at:"1405/10/06 10:00",end_at:"1405/10/06 11:00"}]}]});
   const result=await t.context.handlePlannerRequest(t.env,"123","برای روز ۱۴۰۵/۱۰/۰۵ بر اساس برنامه ام یک ساعت آزاد مطالعه پیدا کن و ثبت کن");
   assert.match(result,/تاریخ پیشنهادی مدل/);assert.equal(t.sql.prepare("SELECT count(*) n FROM planner_events").get().n,0);
+});
+
+test("recovery only deprioritizes a recent consecutive outage and releases automatically",async()=>{
+ const {context:c,env,tick}=makeEnv();await c.ensureSchema(env);
+ const routes=[{event:"A",model:"X",ready:true},{event:"B",model:"Y",ready:true}];
+ for(let i=0;i<3;i++)await c.recordProviderEvent(env,"A","X",false,3,"HTTP 503");
+ assert.equal((await c.repairOrder(env,routes))[0].event,"B");
+ tick(121000);assert.equal((await c.repairOrder(env,routes))[0].event,"A");
+ assert.match(await c.repairReport(env),/تغییر اولویت/);
+});
+test("recovery completion retry returns only complete content",async()=>{
+ const {context:c,env}=makeEnv();await c.ensureSchema(env);let n=0;
+ env.AI={run:async()=>({choices:[{finish_reason:n++?"stop":"length",message:{content:n===1?"partial":"final"}}]})};
+ assert.equal(await c.callAI(env,[{role:"user",content:"test"}]),"final");assert.equal(n,2);
+});
+test("verified workflow requires consent and duplicate approval cannot duplicate installation",async()=>{
+ const {context:c,env,sql,calls}=makeEnv();await c.ensureSchema(env);
+ const recipe={title:"test",steps:["shorten"],check:"short",sample:"something very long"};
+ const results=[JSON.stringify(recipe),"short",'{"pass":true}'];
+ c.callAI=async()=>results.shift();
+ const draft=await c.draftRecipe(env,"123","shorten text");
+ const query={id:"test",data:draft.markup.inline_keyboard[0][0].callback_data,message:{chat:{id:123},message_id:1}};
+ const all=()=>sql.prepare("SELECT * FROM repair_recipes").all();
+ assert.equal(all().length,0);
+ await Promise.all([c.handleCallback(env,query),c.handleCallback(env,query)]);
+ assert.equal(all().length,1);const id=all()[0].id;
+ results.push("wrong",'{"pass":false}',"better",'{"pass":true}');
+ await c.repairCommand(env,"123","/use "+id+" text");assert.equal(calls.at(-1).text,"better");
+ await c.repairCommand(env,"123","/disable "+id);assert.equal(all()[0].enabled,0);
+ assert.equal(await c.repairCommand(env,"456","/enable "+id),false);
+});
+test("rescue checks actual input, ignores side effects and throttles",async()=>{
+ const {env,context:c,now}=makeEnv();env.VAULT_KEY="test";await c.ensureSchema(env);
+ const results=[JSON.stringify({title:"summary",steps:["summarize"],check:"brief",input:"متن آزمایشی"}),"خلاصه",'{"pass":true}'];
+ c.callAI=async()=>results.shift();
+ const q="خلاصه کن متن آزمایشی";
+ assert.equal(await c.rescueText(env,"123",q+" و ارسال کن",now()),null);
+ assert.match((await c.rescueText(env,"123",q,now())).text,/خلاصه/);
+ assert.equal(await c.rescueText(env,"123",q,now()),null);
+});
+test("review fails closed when model returns tool calls or invalid assessment",async()=>{
+ const {context:c,env,now}=makeEnv();const r={title:"x",steps:["extract"],check:"verbatim"};
+ c.callAI=async()=>"###TOOL### {}";await assert.rejects(()=>c.recipeRun(env,r,"data",now()+30000),/invalid/);
+ c.callAI=async()=>"fake";await assert.rejects(()=>c.recipeRun(env,r,"data",now()+30000),/review/);
+});
+test("source repair rejects ambiguous edits and stale base without writes",async()=>{
+ const {context:c,env}=makeEnv();assert.throws(()=>c.checkedPatch("abc abc",[{find:"abc",replace:"def"}]));
+ c.githubRepoRequest=async(e,p,opts)=>{assert.equal(opts,undefined);return {object:{sha:"new"}}};
+ await assert.rejects(()=>c.publishRepair(env,{files_json:'[{"path":"src/jobs.js"}]'},"old"),/نسخه پایه/);
+});
+test("repair PR uses one commit, all generated mirrors, no change to main",async()=>{
+ const {context:c,env}=makeEnv();const sent=[];
+ c.readModule=async(e,p)=>p==="ai.js"?"aaa\noriginal\nccc":"original";
+ c.githubRepoRequest=async(e,p,o)=>{
+  if(!o)return p.startsWith("git/ref/")?{object:{sha:"old"}}:{tree:{sha:"parent"}};
+  sent.push([p,JSON.parse(o.body)]);return {sha:"abc",number:1,html_url:"https://example.org"};
+ };
+ const p={id:"id",files_json:JSON.stringify([{path:"src/jobs.js",edits:[{find:"original",replace:"changed"}]}])};
+ await c.publishRepair(env,p,"old");
+ assert.equal(sent[0][1].content,"aaa\nchanged\nccc");
+ assert.equal(sent[1][1].tree.length,4);assert.equal(sent[3][1].ref,"refs/heads/trendify-improvement-id");
+ assert.equal(sent.at(-1)[1].draft,true);
+});
+test("invalid planner output falls back on second attempt with no external action",async()=>{
+ const {context:c,env,tick,sql}=makeEnv();await c.ensureSchema(env);
+ const id="repair-plan-123";await c.createDurableJob(env,"123","تحلیل متن",{id});c.callAI=async()=>"invalid";
+ await c.runDurableJob(env,"123",id);tick(301000);await c.runDurableJob(env,"123",id);
+ assert.equal(JSON.parse(sql.prepare("SELECT steps_json FROM durable_jobs").get().steps_json)[0].kind,"analysis");
 });
