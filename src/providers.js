@@ -204,6 +204,7 @@ async function callAIInner(env, messages, opts = {}) {
   const hasImage=messages.some(m=>Array.isArray(m.content)&&m.content.some(part=>part?.type==="image_url"||part?.type==="input_image"));
   const [routes,preferred]=await Promise.all([loadModelRoutes(env),modelPreference(env)]);
   const order=await smartOrder(env,orderedModels(preferred).map(id=>routes.find(r=>r.id===id)).filter(r=>!hasImage||r.vision),preferred,opts.task_kind);
+  if(opts.reviewOf)order.sort((a,b)=>Number(a.id===opts.reviewOf)-Number(b.id===opts.reviewOf));
   const failures=[],attempts=[];
   const withinBudget=()=>!opts.deadline_ms||Date.now()+500<opts.deadline_ms;
   const cooling=r=>!opts.planner_compact&&r.id!==preferred&&((r.id==="deepseek"&&Date.now()<kayaDeepSeekSkipUntil)||(r.id==="qwen"&&Date.now()<primarySkipUntil));
@@ -293,7 +294,7 @@ async function callWorkersAI(env, messages, opts = {}) {
       : Array.isArray(rawContent)
         ? rawContent.map((part) => typeof part === "string" ? part : (part?.text || part?.content || "")).join("\n")
         : "";
-    if (content.trim()) {recordModelTokens(opts,result?.usage);return content;}
+    if (content.trim() && !["length","max_tokens"].includes(result?.choices?.[0]?.finish_reason||result?.finish_reason)) {recordModelTokens(opts,result?.usage);return content;}
     if (message?.tool_calls?.length) {
       return `${AI_ERR} Workers AI returned native tool_calls without text; Trendify expects its ###TOOL### text protocol`;
     }
@@ -366,7 +367,7 @@ async function callProvider(cfg, messages, opts, attempts) {
         : Array.isArray(rawContent)
           ? rawContent.map((part) => typeof part === "string" ? part : (part?.text || part?.content || "")).join("\n")
           : "";
-      if (res.ok && content.trim()) {recordModelTokens(opts,data?.usage);return content;}
+      if (res.ok && content.trim() && !["length","max_tokens"].includes(data?.choices?.[0]?.finish_reason)) {recordModelTokens(opts,data?.usage);return content;}
       if (res.ok && message?.tool_calls?.length) {
         last = "provider returned native tool_calls, but no compatible tool-call payload was supplied";
       } else if(res.ok && data?.choices?.[0]?.finish_reason==="length"){

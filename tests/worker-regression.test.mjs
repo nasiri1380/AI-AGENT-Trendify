@@ -343,11 +343,11 @@ test("a removed SambaNova integration cannot be called even if old vault or envi
   assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM provider_events WHERE provider='SambaNova'").get().n,0);
 });
 
-test("Mini App exposes useful views including live conversation and tasks and contains no removed view/actions",async()=>{
+test("Mini App exposes useful views including tasks without live conversation and contains no removed view/actions",async()=>{
   const t=makeEnv();const page=await t.context.dashboardPage().text();
   const views=[...page.matchAll(/<button data-view="([^"]+)"/g)].map(x=>x[1]);
-  assert.deepEqual(views,["home","live","tasks","models","memory","skills","services","settings","audit","usage"]);
-  for(const removed of ["automations","agents","improvements"]){
+  assert.deepEqual(views,["home","tasks","models","memory","skills","services","settings","audit","usage"]);
+  for(const removed of ["live","automations","agents","improvements"]){
     assert.ok(!page.includes('data-view="'+removed+'"'));
     assert.ok(!page.includes('view==="'+removed+'"'));
     assert.ok(!page.includes('api("'+removed+'")'));
@@ -504,7 +504,7 @@ test("Mini App client renders all views and switches and tests models through th
   const script=[...page.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(x=>x[1]).find(x=>x.includes("async function go"));
   const nodes=new Map();
   const element=()=>({dataset:{},innerHTML:"",textContent:"",hidden:false,disabled:false,isConnected:true,attrs:{},setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]},addEventListener(){},querySelector(){return null}});
-  const views=["home","live","tasks","models","memory","skills","services","settings","audit","usage"].map(view=>({...element(),dataset:{view}}));
+  const views=["home","tasks","models","memory","skills","services","settings","audit","usage"].map(view=>({...element(),dataset:{view}}));
   const ui=vm.createContext({
     window:{Telegram:{WebApp:{initData:"synthetic",colorScheme:"dark",ready(){},expand(){},onEvent(){},setHeaderColor(){},setBackgroundColor(){}}},scrollTo(){}},
     document:{documentElement:element(),getElementById(id){if(!nodes.has(id))nodes.set(id,element());return nodes.get(id)},querySelectorAll(){return views}},

@@ -97,6 +97,7 @@ async function backupToGitHub(env, prefix = "") {
     "models.json": JSON.stringify(modelSettings.results, null, 2)
   };
   files["workspaces.json"]=JSON.stringify((await env.DB.prepare("SELECT * FROM workspaces WHERE owner=?").bind(String(env.OWNER_ID)).all()).results);
+  files["relations.json"]=JSON.stringify((await env.DB.prepare("SELECT key,value FROM settings WHERE key LIKE 'graph:%'").all()).results);
   await sealBackup(env,prefix,files);
 
 
@@ -134,6 +135,7 @@ async function restoreFromGitHub(env) {
   const result = { skills: 0, memories: 0, persona: false, personaProfiles: 0, agentMemories: 0, automations: 0, models: 0 };
   const snapshot=await openBackup(env);
   const read=(env,path)=>snapshot?(Object.hasOwn(snapshot,path)?{text:snapshot[path]}:null):ghRead(env,path);
+  for(const row of JSON.parse(snapshot?.["relations.json"]||"[]"))if(row.key?.startsWith("graph:")&&typeof row.value==="string")stmts.push(env.DB.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)").bind(row.key,row.value));
   if(snapshot)await restoreWorkspace(env,snapshot,stmts);
   const [personaFile, memFile, memoriesJson, skillsJson, personasJson, agentMemoriesJson, automationsJson, modelsJson] = await Promise.all([
     read(env, "persona.md"), read(env, "memories.md"), read(env, "memories.json"),

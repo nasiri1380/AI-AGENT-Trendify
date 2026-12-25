@@ -18,6 +18,18 @@ async function panel(env,chatId,key="home",id="",mid){
   let text,rows;
   const back=[nav("⌂ خانه","home")];
   switch(key){
+    case "discover":
+      text="جست‌وجو و استعلام\nبرای پایش روزانه بنویس /watch موضوع عمومی\nبرای آخرین تغییرات مخزن عمومی /repo owner/name";
+      rows=[[nav("جست‌وجوی وب","search","primary"),nav("خواندن صفحه","read")],[nav("مقایسه خرید","shop"),nav("دریافت PDF","pdf")],[nav("موسیقی","music"),nav("پژوهش چندمرحله‌ای","research")],back];break;
+    case "shop":case "pdf":case "music":case "image":{
+      const [title,tip]={
+        shop:["مقایسه خرید","کالا، بازه قیمت، ارز، بازار و اولویتت را بنویس. مثال: هدفون تا ۴ میلیون تومان در ایران، اولویت کیفیت تماس و نظر خریداران"],
+        pdf:["دریافت PDF","عنوان، ناشر و سال را بنویس. برای دریافت فقط پیوند، کلمه لینک را اضافه کن."],
+        music:["موسیقی","نام آهنگ را بنویس. برای ذخیره فایل خودت، کپشن /saveaudio نام را روی فایل بگذار. برای جست‌وجوی وب بنویس لینک آهنگ و نام آن."],
+        image:["ساخت تصویر","شرح تصویر و کادر افقی، عمودی یا مربع را بنویس. برای ویرایش یک عکس، آن را با کپشن /edit و شرح تغییر بفرست."]}[key];
+      text=title+"\n"+tip+"\n\nروی این پیام ریپلای کن.";
+      rows=[[nav("کارهای من","jobs"),nav("جست‌وجو","discover"),...back]];break;
+    }
     case "tools":
       text="ابزارها\nبرای شروع، یکی از گزینه‌ها رو انتخاب کن.";
       rows=[[nav("🔍 جستجوی وب","search","primary"),nav("📄 خواندن لینک","read")],[nav("🔎 تحقیق با منبع","research"),nav("🧩 تیم تخصصی","team")],
@@ -54,7 +66,7 @@ async function panel(env,chatId,key="home",id="",mid){
       text=report;break;
     }
     case "memory":
-      text="حافظه و مهارت‌ها\n\n/recall عبارت — جستجو\n/learn دستور — یادگیری\n/memoryreview — بازبینی";
+      text="حافظه و مهارت‌ها\n\n/recall عبارت — جستجو\n/learn دستور — یادگیری\n/memoryreview — بازبینی\n/linkfact موضوع | رابطه | مقدار\n/facts — شبکه دانش\n/unlinkfact شماره — حذف رابطه";
       rows=[[nav("حافظه‌ها","memories"),nav("مهارت‌ها","skills")],homeRow()];break;
     case "projects":
       text=await projectSummary(env,chatId);rows=[homeRow()];break;
@@ -74,7 +86,8 @@ async function panel(env,chatId,key="home",id="",mid){
     case "job":case "pause":case "resume":case "stop":case "up":case "down":{
       const action={pause:"pause",resume:"resume",stop:"cancel",up:"rate",down:"rate"}[key];
       const j=action?await manageDurableJob(env,chatId,id,action,key==="up"?1:-1):await getDurableJob(env,chatId,id);
-      text=j?jobStatusText(j).slice(0,3600):"کار پیدا نشد.";
+      if(j&&jobStatusText(j).length>3600)return send(env,chatId,jobStatusText(j),jobKeys(j));
+      text=j?jobStatusText(j):"کار پیدا نشد.";
       if(j?.rating)text+="\n\nبازخورد ثبت شد "+(j.rating===1?"👍":"👎");
       rows=jobKeys(j).inline_keyboard;break;
     }
@@ -82,9 +95,10 @@ async function panel(env,chatId,key="home",id="",mid){
       return handleCommand(env,chatId,"/"+key);
     default:{
       const current=await activeProject(env,chatId);
-      text="ترندیفای  ✦  دستیار شخصی\n"+(current?"📁 "+current+"\n":"")+"\nپیام، صدا، عکس یا فایل بفرست.\nبرای کارهای چندمرحله‌ای از «کار جدید» شروع کن.";
-      rows=[[nav("＋ کار جدید","new","primary"),nav("📋 کارهای من","jobs")],
-        [nav("🧰 ابزارها","tools"),nav("🗓 برنامه امروز","today")],
+      text="ترندیفای  ✦  دستیار شخصی\n"+(current?"📁 "+current+"\n":"")+"\nپیام، صدا، عکس یا فایل بفرست.\nبرای کارهای چندمرحله‌ای به «کارهای من» برو.";
+      rows=[[nav("جست‌وجو و استعلام","discover","primary"),nav("استودیو تصویر","image")],
+        [nav("برنامه من","plan"),nav("کارهای من","jobs")],
+        [nav("پروژه‌ها","projects"),nav("ابزارها","tools")],
         [{text:"باز کردن داشبورد ↗",web_app:{url:APP_URL},style:"primary"}]];
     }
   }
@@ -98,7 +112,7 @@ async function panel(env,chatId,key="home",id="",mid){
   return send(env,chatId,text,reply_markup);
 }
 async function startPanel(env,chatId){
-  const commands=[["start","خانه"],["free","زمان‌های آزاد"],["agenda","برنامه و تحلیل زمان"],["missions","مأموریت‌ها"],["fixed","برنامه ثابت"],["overdue","عقب‌افتاده‌ها"],["search","جستجوی وب"],["read","خواندن صفحه"],["tasks","کارهای من"],["project","پروژه‌ها"],["calendar","تقویم"],["model","مدل‌ها"],["dashboard","داشبورد"],["help","راهنمای کامل"]].map(([command,description])=>({command,description}));
+  const commands=[["start","خانه"],["shop","مقایسه خرید"],["pdf","جستجوی سند"],["music","کتابخانه موسیقی"],["image","ساخت تصویر"],["edit","ویرایش عکس"],["facts","روابط حافظه"],["watch","پایش روزانه"],["repo","تغییرات گیت‌هاب"],["free","زمان‌های آزاد"],["agenda","برنامه و تحلیل زمان"],["missions","مأموریت‌ها"],["fixed","برنامه ثابت"],["overdue","عقب‌افتاده‌ها"],["search","جستجوی وب"],["read","خواندن صفحه"],["tasks","کارهای من"],["project","پروژه‌ها"],["calendar","تقویم"],["model","مدل‌ها"],["dashboard","داشبورد"],["help","راهنمای کامل"]].map(([command,description])=>({command,description}));
   await Promise.allSettled([tg(env,"setMyCommands",{scope:{type:"chat",chat_id:chatId},commands}),tg(env,"setChatMenuButton",{chat_id:chatId,menu_button:{type:"web_app",text:"داشبورد",web_app:{url:APP_URL}}})]);
   return panel(env,chatId);
 }
@@ -107,5 +121,5 @@ function replyMode(msg,env){
   if(!parent?.from?.is_bot||String(parent.from.id)!==String(env.TELEGRAM_TOKEN).split(":")[0])return null;
   const m=parent.reply_markup?.inline_keyboard?.flat().map(x=>x.callback_data);
   if(!m?.includes("ui:jobs")||!m.includes("ui:home"))return null;
-  return new Map([["جستجوی وب","search"],["خواندن لینک","read"],["تحقیق با منبع","web"],["کار طولانی","new"],["تیم تخصصی","team"]]).get(parent.text?.split("\n")[0]);
+  return new Map([["مقایسه خرید","shop"],["موسیقی","music"],["دریافت PDF","pdf"],["ساخت تصویر","image"],["جستجوی وب","search"],["خواندن لینک","read"],["تحقیق با منبع","web"],["کار طولانی","new"],["تیم تخصصی","team"]]).get(parent.text?.split("\n")[0]);
 }

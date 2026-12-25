@@ -146,22 +146,22 @@ progress::-webkit-progress-bar{background:var(--glass)}progress::-webkit-progres
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 @supports not (backdrop-filter:blur(1px)){.glass,section,nav{background:var(--panel-strong)}}
 /* Live console follows the existing frosted-glass theme and respects reduced motion. */
-.live-hero{text-align:center;background:radial-gradient(ellipse at 50% 42%,color-mix(in srgb,var(--accent) 18%,transparent),transparent 65%),var(--panel);padding:28px 20px}
-.orb{width:154px;height:154px;position:relative;display:grid;place-items:center;margin:0 auto 14px;border:1px solid color-mix(in srgb,var(--accent) 45%,transparent);border-radius:50%;background:radial-gradient(circle,#a1edee44 0%,#718bff22 52%,transparent 70%);box-shadow:0 0 32px #7299ff30}
-.orb i{position:absolute;inset:8px;border:2px solid transparent;border-top-color:var(--accent);border-bottom-color:var(--accent2);border-radius:50%;animation:orbit 9s linear infinite}
-.orb i:nth-child(2){inset:18px;animation-duration:12s;animation-direction:reverse;transform:rotate(45deg)}
-.orb i:nth-child(3){inset:30px;animation-duration:18s;border-top-style:dashed}
-.orb b{width:58px;height:58px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#e2ffff,var(--accent2) 30%,#4875cf 65%,#223b83);box-shadow:0 0 34px #7be2cc88}
-.orb.thinking i{animation-duration:2.6s}.orb.thinking b{animation:breathe 1.4s ease-in-out infinite alternate}
-@keyframes orbit{to{transform:rotate(360deg)}}@keyframes breathe{to{transform:scale(.8);opacity:.7}}
-#live-state{font-size:17px;font-weight:700;margin-bottom:3px}
-.chat-turn{display:flex;flex-direction:column;gap:8px;margin:0 0 20px}
-.chat-bubble{border:1px solid var(--border);border-radius:18px;padding:13px 15px;max-width:92%;background:var(--glass)}
-.chat-bubble.mine{align-self:flex-start;background:color-mix(in srgb,var(--accent) 16%,var(--panel));border-bottom-right-radius:5px}
-.chat-bubble.assistant{align-self:flex-end;width:min(92%,640px);border-bottom-left-radius:5px}
-.chat-bubble p,.job-card details p{white-space:pre-wrap;margin:5px 0;overflow-wrap:anywhere}
-.chat-bubble .actions button{font-size:11px;min-height:38px;padding:6px 10px}
-#live-audio audio{width:100%;margin-top:10px}.chat-composer textarea{min-height:78px}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 .job-steps{padding-right:21px;margin:12px 0;list-style-type:none}.job-steps li{padding:7px 0;border-bottom:1px solid var(--border)}
 nav{max-height:calc(100vh - 32px);overflow:auto}
 @media(max-width:780px){nav{grid-template-columns:repeat(5,minmax(0,1fr));max-height:none}.nav-icon{font-size:16px}nav button{font-size:9.5px}.chat-bubble{max-width:97%}.chat-bubble.assistant{width:97%}}
@@ -187,6 +187,12 @@ button,.chat-bubble .actions button,.icon-button{min-height:44px;min-width:44px;
 input,select,textarea{font-size:16px}
 }
 @media(prefers-reduced-motion:reduce){*,*::after,*::before{animation:none!important;transition:none!important}}
+ :root{--bg:#0c171b;--panel:#132328;--panel-strong:#192f35;--primary:#76e0c1;--accent:#76e0c1;--on-primary:#092b24;--text:#f4faf8;--muted:#afc4c5;--radius:17px;--shadow:none}
+:root[data-theme=light]{--bg:#f2f6f5;--panel:#fff;--panel-strong:#fff;--primary:#006954;--accent:#006954;--on-primary:white;--text:#132f30;--muted:#486365;--shadow:none}
+body{background:var(--bg);line-height:1.85}nav,.topbar{background:var(--panel-strong)}#nav button{min-height:48px;font-size:12px}
+.desk{background:linear-gradient(125deg,color-mix(in srgb,var(--accent) 12%,var(--panel)),var(--panel));border-color:color-mix(in srgb,var(--accent) 34%,transparent)}
+.desk .item-heading{padding:12px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}summary{cursor:pointer;padding:14px 0;font-weight:700}main section{box-shadow:none}button{min-height:42px}
+@media(max-width:780px){#nav button{font-size:11px;padding:6px 2px}.actions button{flex:1 1 auto}input,textarea,select{font-size:16px}}
 </style>
 </head><body>
 <div class="shell">
@@ -197,7 +203,7 @@ input,select,textarea{font-size:16px}
 <div class="layout">
 <nav id="nav" aria-label="بخش‌های داشبورد">
 <button data-view="home" aria-current="page"><span class="nav-icon" aria-hidden="true">⌂</span>نمای کلی</button>
-<button data-view="live"><span class="nav-icon" aria-hidden="true">◉</span>گفتگوی زنده</button>
+
 <button data-view="tasks"><span class="nav-icon" aria-hidden="true">◎</span>وظایف</button>
 <button data-view="models"><span class="nav-icon" aria-hidden="true">◇</span>مدل‌ها</button>
 <button data-view="memory"><span class="nav-icon" aria-hidden="true">▤</span>حافظه</button>
@@ -221,7 +227,7 @@ const $=id=>document.getElementById(id);
 const esc=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const number=value=>new Intl.NumberFormat("fa-IR").format(Number(value)||0);
 const unit=value=>number(Math.round(Number(value)||0))+" میلی‌ثانیه";
-const titles={live:["گفتگوی زنده","مستقیم با Trendify صحبت کن"],tasks:["وظایف بلندمدت","ثبت و دنبال‌کردن کارهای چندمرحله‌ای"],proactive:["دستیار پیش‌دستانه","زمان‌بندی و مدیریت اعلان‌ها"],experience:["یادگیری از تجربه","آمار واقعی و پیشنهادهای مدل"],home:["نمای کلی","وضعیت ربات و مسیر پاسخ‌گویی"],models:["مدل‌ها","انتخاب دستی، اتصال و آزمایش ارائه‌دهندگان"],memory:["حافظه","جست‌وجو و مدیریت حافظه آموخته‌شده"],skills:["مهارت‌ها","مدیریت دستورالعمل‌ها و توانایی‌های ربات"],services:["سرویس‌ها","اتصال API و مدیریت دسترسی‌ها"],settings:["تنظیمات","شخصیت، نمایش و پشتیبان‌گیری"],audit:["گزارش فعالیت","تاریخچه درخواست‌های ثبت‌شده"],usage:["عملکرد و خطا","پایش درخواست‌ها و سلامت ارائه‌دهندگان"]};
+const titles={tasks:["وظایف بلندمدت","ثبت و دنبال‌کردن کارهای چندمرحله‌ای"],proactive:["دستیار پیش‌دستانه","زمان‌بندی و مدیریت اعلان‌ها"],experience:["یادگیری از تجربه","آمار واقعی و پیشنهادهای مدل"],home:["نمای کلی","کارها، پیگیری و تنظیمات"],models:["مدل‌ها","انتخاب دستی، اتصال و آزمایش ارائه‌دهندگان"],memory:["حافظه","جست‌وجو و مدیریت حافظه آموخته‌شده"],skills:["مهارت‌ها","مدیریت دستورالعمل‌ها و توانایی‌های ربات"],services:["سرویس‌ها","اتصال API و مدیریت دسترسی‌ها"],settings:["تنظیمات","شخصیت، نمایش و پشتیبان‌گیری"],audit:["گزارش فعالیت","تاریخچه درخواست‌های ثبت‌شده"],usage:["عملکرد و خطا","پایش درخواست‌ها و سلامت ارائه‌دهندگان"]};
 const marks={deepseek:"D",qwen:"Q",groq:"G",bynara:"B"};
 const names={deepseek:"DeepSeek",qwen:"Workers AI",groq:"Groq",bynara:"Bynara"};
 const sourceNames={vault:"خزانه رمزنگاری",environment:"محیط Worker",binding:"اتصال داخلی",missing:"تنظیم‌نشده"};
@@ -287,18 +293,18 @@ const kindLabels={chat:"گفتگو",research:"پژوهش",coding:"کدنویسی
 let jobTimer=null,pollingJobs=false,recorder=null,micStream=null,micTimer=null,audioURL=null,recordGeneration=0;
 function jobButtons(j,live=false){
   const active=["queued","running"].includes(j.status),resumable=["failed","paused"].includes(j.status);
-  return "<div class='actions'>"+(active?button("job-pause","توقف موقت","",j.id)+button("job-cancel","لغو","danger",j.id):resumable?button("job-resume","ادامه","primary",j.id)+button("job-cancel","لغو","danger",j.id):"")+(j.status==="done"?(live?button("job-speak","🔊 پخش پاسخ","",j.id):"")+button("job-like",j.rating===1?"✓ مفید":"مفید",j.rating===1?"primary":"",j.id)+button("job-dislike",j.rating===-1?"✓ نامفید":"نامفید",j.rating===-1?"danger":"",j.id):"")+(!active&&!resumable?button("job-delete","حذف","danger",j.id):"")+"</div>";
+  return "<div class='actions'>"+(active?button("job-pause","توقف موقت","",j.id)+button("job-cancel","لغو","danger",j.id):resumable?button("job-resume","ادامه","primary",j.id)+button("job-cancel","لغو","danger",j.id):"")+(j.status==="done"?button("job-like",j.rating===1?"✓ مفید":"مفید",j.rating===1?"primary":"",j.id)+button("job-dislike",j.rating===-1?"✓ نامفید":"نامفید",j.rating===-1?"danger":"",j.id):"")+(!active&&!resumable?button("job-delete","حذف","danger",j.id):"")+"</div>";
 }
 function renderJobList(items,live=false){
-  if(live){
-    return listContent([...items].reverse(),j=>"<div class='chat-turn'><div class='chat-bubble mine'><small>شما</small><p>"+esc(j.prompt)+"</p></div><div class='chat-bubble assistant'><div class='item-heading'><small>Trendify"+(j.model?" · "+esc(names[j.model]||j.model):"")+"</small>"+badge(jobLabels[j.status]||j.status,j.status==="done"?"good":j.status==="failed"?"warn":"active")+"</div><p>"+esc(j.result||j.error||(j.status==="cancelled"?"لغو شد":j.status==="paused"?"متوقف شده است.":"در حال آماده‌سازی پاسخ…"))+"</p>"+jobButtons(j,true)+"</div></div>","هنوز پیامی در این گفتگو نیست. از متن یا میکروفن شروع کن.");
-  }
+
+
+
   return listContent(items,j=>"<div class='item job-card'><div class='item-heading'><h3>"+esc(j.prompt.slice(0,190))+"</h3>"+badge(jobLabels[j.status]||j.status,j.status==="done"?"good":j.status==="failed"?"warn":"active")+"</div><p class='muted'>"+number(j.step)+" از "+number(j.total)+" مرحله · "+esc(new Date(j.created_at).toLocaleString("fa-IR"))+"</p><progress max='"+Math.max(1,j.total)+"' value='"+Math.min(j.step,Math.max(1,j.total))+"'></progress>"+(j.steps.length?"<ol class='job-steps'>"+j.steps.map(s=>"<li><span>"+(s.done?"✓ ":"○ ")+esc(s.title)+"</span>"+(s.output?"<details><summary>نتیجه مرحله</summary><p>"+esc(s.output)+"</p></details>":"")+"</li>").join("")+"</ol>":"<p class='muted'>طرح مراحل هنوز ساخته نشده است.</p>")+(j.error?"<p class='test-result bad'>"+esc(j.error)+"</p>":"")+(j.result?"<details open><summary>نتیجه نهایی</summary><p>"+esc(j.result)+"</p></details>":"")+jobButtons(j)+"</div>","وظیفه‌ای ثبت نشده است.");
 }
-function renderLive(items){
-  const busy=items.some(j=>["queued","running"].includes(j.status));
-  return "<section class='live-hero'><div id='live-core' class='orb "+(busy?"thinking":"")+"' aria-hidden='true'><i></i><i></i><i></i><b></b></div><div id='live-state' role='status' aria-live='polite'>"+(busy?"در حال پاسخ‌گویی":"آماده گفتگو")+"</div><p class='muted'>گفتگوی متنی و پیام صوتی با Trendify</p></section><section><div id='live-chat' aria-live='polite'>"+renderJobList(items,true)+"</div><div id='live-audio'></div></section><section class='chat-composer'>"+area("پیام","live-prompt","","درخواستت را بنویس یا ضبط کن…")+toggle("live-web","اجازه جست‌وجوی عمومی وب برای این پیام",false)+"<div class='actions'>"+button("live-send","ارسال پیام","primary")+button("live-record","🎙 ضبط صوت")+"</div><p id='mic-status' class='muted' role='status'>در صورت پشتیبانی مرورگر، حداکثر ۶۰ ثانیه ضبط.</p></section>";
-}
+
+
+
+
 function renderTasks(items){
   return "<section><div class='section-head'><h2>وظیفه جدید</h2>"+badge("قابل ادامه","good")+"</div>"+area("هدف وظیفه","job-prompt","","مثلاً یک گزارش مقایسه‌ای چندمرحله‌ای بساز")+toggle("job-web","اجازه جست‌وجوی عمومی وب (عبارت جست‌وجو به سرویس وب ارسال می‌شود)",false)+"<div class='actions'>"+button("job-create","ثبت و شروع","primary")+"</div><p class='muted'>تحلیل، پژوهش و پیش‌نویس در مراحل مستقل؛ تغییر سرویس یا اجرای کد به تأیید جداگانه در تلگرام نیاز دارد.</p></section><div class='grid'><section><h3>دستیار پیش‌دستانه</h3><div class='actions'>"+button("open-proactive","تنظیم اعلان‌ها","primary")+"</div></section><section><h3>یادگیری از تجربه</h3><div class='actions'>"+button("open-experience","گزارش و پیشنهاد مدل","primary")+"</div></section></div><section><h2>وظایف من</h2><div id='task-list'>"+renderJobList(items)+"</div></section>";
 }
@@ -309,84 +315,83 @@ function renderProactive(r){
 function renderExperience(r){
   return "<section><h2>مدل مناسب هر نوع کار</h2><p class='muted'>پیشنهاد از نمونه‌های واقعی ۳۰ روز اخیر؛ ترتیب انتخابی مدل‌ها عوض نمی‌شود. نرخ موفقیت فنی تضمین کیفیت پاسخ نیست.</p>"+listContent(r.recommendations,x=>"<div class='item'><div class='item-heading'><h3>"+esc(kindLabels[x.context]||x.context)+" · "+esc(names[x.model]||x.model)+"</h3>"+badge(number(x.success)+"٪ موفق","good")+"</div><p>"+number(x.samples)+" نمونه · میانگین "+unit(x.avg_ms)+" · "+number(x.likes)+" مفید / "+number(x.dislikes)+" نامفید</p><div class='actions'>"+button("open-models","مدیریت مدل‌ها")+"</div></div>","پس از حداقل سه نمونه در هر نوع کار، پیشنهاد نمایش داده می‌شود.")+"</section><section><h2>تجربه ابزار و مدل</h2>"+listContent(r.items,x=>"<div class='item'><div class='item-heading'><b>"+esc(names[x.subject]||x.subject)+" · "+esc(kindLabels[x.context]||x.context)+"</b>"+badge(number(x.success)+"٪",x.success>=70?"good":"warn")+"</div><p>"+number(x.ok)+" موفق · "+number(x.fail)+" ناموفق · "+unit(x.avg_ms)+"</p><progress max='"+Math.max(1,x.total)+"' value='"+Math.max(0,x.ok)+"'></progress></div>","با استفاده از ایجنت، آمار بدون ذخیره متن درخواست جمع‌آوری می‌شود.")+"</section>";
 }
-function stopLiveRecording(){
-  recordGeneration++;
-  clearTimeout(micTimer);
-  if(recorder&&recorder.state!=="inactive"){try{recorder.stop()}catch{}}
-  if(micStream){micStream.getTracks().forEach(t=>t.stop());micStream=null}
-  recorder=null;
-}
-function teardownConversation(){
-  clearTimeout(jobTimer);jobTimer=null;stopLiveRecording();
-  if(audioURL){URL.revokeObjectURL(audioURL);audioURL=null}
-}
+function teardownConversation(){clearTimeout(jobTimer);jobTimer=null}
+
+
+
+
+
+
+
+
+
 async function pollJobView(view,ticket){
   if(currentView!==view||ticket!==revision)return;
   if(pollingJobs){jobTimer=setTimeout(()=>pollJobView(view,ticket),1200);return}
   pollingJobs=true;
   try{
-    const r=await api("jobs?kind="+(view==="live"?"chat":"task"));
+    const r=await api("jobs?kind="+"task");
     if(currentView!==view||ticket!==revision)return;
-    const target=$(view==="live"?"live-chat":"task-list");
+    const target=$("task-list");
     if(target){
-      const html=renderJobList(r.items,view==="live");
+      const html=renderJobList(r.items);
       if(target.dataset.render!==html){target.innerHTML=html;target.dataset.render=html}
     }
-    if(view==="live"){
-      const busy=r.items.some(j=>["queued","running"].includes(j.status));
-      $("live-core").className="orb"+(busy?" thinking":"");
-      $("live-state").textContent=busy?"در حال پاسخ‌گویی":"آماده گفتگو";
-    }
+
+
+
+
+
     const next=r.items.find(j=>j.status==="queued"&&j.next_run<=Date.now());
     if(next&&!actionBusy)await api("jobs/"+next.id+"/advance","POST",{});
-  }catch(error){if(currentView===view&&ticket===revision)$("live-state")&&view==="live"&&($("live-state").textContent="ارتباط قطع شد؛ دوباره تلاش می‌کنم.")}
+  }catch(error){if(currentView===view&&ticket===revision)note("به‌روزرسانی کارها انجام نشد.","error")}
   finally{pollingJobs=false;if(currentView===view&&ticket===revision)jobTimer=setTimeout(()=>pollJobView(view,ticket),2500);}
 }
-async function startOrStopRecording(){
-  const status=$("mic-status");
-  if(recorder&&recorder.state==="recording"){recorder.stop();return}
-  if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==="undefined")throw Error("میکروفن در این نسخه تلگرام پشتیبانی نمی‌شود؛ از ربات پیام صوتی بفرست.");
-  if(!confirm("صوت ضبط‌شده برای تبدیل به متن به Workers AI ارسال می‌شود؛ متن را قبل از ارسال می‌توانی بررسی کنی."))return;
-  const generation=++recordGeneration;
-  const stream=await navigator.mediaDevices.getUserMedia({audio:true});
-  if(currentView!=="live"||generation!==recordGeneration){stream.getTracks().forEach(t=>t.stop());return}
-  micStream=stream;const chunks=[];
-  const type=["audio/webm;codecs=opus","audio/mp4","audio/webm","audio/ogg;codecs=opus"].find(t=>MediaRecorder.isTypeSupported(t));
-  let rec;try{rec=new MediaRecorder(micStream,type?{mimeType:type}:undefined)}catch(e){stopLiveRecording();throw e}recorder=rec;
-  rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
-  rec.onerror=()=>{if(recorder===rec)stopLiveRecording();if(currentView==="live"&&generation===recordGeneration)$("mic-status").textContent="ضبط ناموفق بود."};
-  rec.onstop=async()=>{
-    if(recorder===rec){clearTimeout(micTimer);recorder=null}if(micStream===stream)micStream=null;stream.getTracks().forEach(t=>t.stop());
-    if(currentView!=="live"||generation!==recordGeneration)return;
-    const blob=new Blob(chunks,{type:rec.mimeType||"audio/webm"});
-    if(blob.size<4||blob.size>5000000){$("mic-status").textContent="حجم یا مدت ضبط نامعتبر است.";return}
-    $("mic-status").textContent="در حال تبدیل گفتار به متن…";
-    try{
-      const res=await fetch("/api/dashboard/live/audio",{method:"POST",headers:{"X-Tg-Init":init,"Content-Type":"application/octet-stream"},body:blob});
-      const data=await res.json();if(!res.ok||!data.text)throw Error(data.error||"تبدیل صوت ناموفق");
-      if(currentView==="live"&&generation===recordGeneration){$("live-prompt").value=data.text;$("mic-status").textContent="متن آماده است؛ بررسی و ارسال کن."}
-    }catch(e){if(currentView==="live"&&generation===recordGeneration)$("mic-status").textContent=e.message}
-  };
-  rec.start(1000);
-  status.textContent="● ضبط فعال است — برای پایان دوباره روی ضبط صوت بزن.";
-  micTimer=setTimeout(()=>{if(rec.state==="recording")rec.stop()},60000);
-}
-async function speakLive(id){
-  const res=await fetch("/api/dashboard/live/speak",{method:"POST",headers:{"X-Tg-Init":init,"Content-Type":"application/json"},body:JSON.stringify({id})});
-  if(!res.ok){const data=await res.json().catch(()=>({}));throw Error(data.error||"ساخت صوت ناموفق")}
-  const blob=await res.blob();if(currentView!=="live")return;
-  if(audioURL)URL.revokeObjectURL(audioURL);
-  audioURL=URL.createObjectURL(blob);
-  const audio=document.createElement("audio");audio.controls=true;audio.src=audioURL;
-  const target=$("live-audio");target.replaceChildren(audio);
-  await audio.play().catch(()=>{});
-}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 async function go(view,{scroll=true}={}){
   if(!titles[view])return;
   teardownConversation();
   moreMenu(false);
-  $("nav-more").classList?.toggle("active",!["home","live","tasks","models"].includes(view));
+  $("nav-more").classList?.toggle("active",!["home","tasks","models","memory"].includes(view));
   try{if(view==="home")tg?.BackButton?.hide();else tg?.BackButton?.show()}catch{}
   const ticket=++revision;currentView=view;
   document.querySelectorAll("#nav button[data-view]").forEach(b=>{if(b.dataset.view===view||b.dataset.view==="tasks"&&["proactive","experience"].includes(view))b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")});
@@ -395,16 +400,22 @@ async function go(view,{scroll=true}={}){
   if(scroll)window.scrollTo({top:0,behavior:"instant"});
   try{
     let r,html="";
-    if(view==="live"){r=await api("jobs?kind=chat");html=renderLive(r.items)}
-    else if(view==="tasks"){r=await api("jobs?kind=task");html=renderTasks(r.items)}
+
+    if(view==="tasks"){r=await api("jobs?kind=task");html=renderTasks(r.items)}
     else if(view==="proactive"){r=await api("proactive");html=renderProactive(r)}
     else if(view==="experience"){r=await api("experience");html=renderExperience(r)}
     else if(view==="models"){await api("models/catalog");r=await api("models");html=renderModels(r)}
     else if(view==="home"){
-      r=await api("state");
-      html="<section class='hero'><div class='section-head'><h2>مدل در اولویت</h2>"+badge(r.preferred==="auto"?"خودکار":"انتخاب دستی","active")+"</div><div class='hero-model' dir='ltr'>"+esc(r.provider)+"</div><code>"+esc(r.model)+"</code><div class='model-tags'>"+badge(number(r.availableModels)+" مسیر آماده",r.availableModels?"good":"warn")+"</div><p class='muted'>پشتیبان‌ها: "+esc(r.fallbacks)+"</p><div class='actions'>"+button("open-models","تغییر مدل","primary")+button("test","تست پاسخ‌گویی")+"</div>"+resultText(tests.active)+"</section>"+
-      "<div class='stats'>"+stat("پیام‌ها",r.messages)+stat("حافظه",r.memories)+stat("مهارت",r.skills)+stat("سرویس متصل",r.services)+"</div>"+
-      "<section><div class='section-head'><h2>وضعیت قابلیت‌ها</h2>"+button("backup","بکاپ فوری")+"</div><div class='feature-list'>"+Object.entries(r.features||{}).filter(([k])=>!["نقش‌های کمکی DeepSeek","حافظه مستقل تیم تخصصی","پیشنهاد تغییر کد با تأیید PR","اتوماسیون زمان‌بندی‌شده"].includes(k)).map(([k,v])=>"<div class='feature'><span>"+esc(k)+"</span><span class='feature-state "+(v?"good":"")+"'>"+(v?"فعال":"آماده نیست")+"</span></div>").join("")+"</div></section>";
+      const [state,jobs]=await Promise.all([api("state"),api("jobs?kind=task")]);r=state;
+      const open=jobs.items.filter(j=>!["done","cancelled"].includes(j.status));
+      html="<section class='desk'><div class='section-head'><h2>کارهای باز</h2>"+badge(number(open.length))+"</div>"+
+        (open.length?open.slice(0,3).map(j=>"<div class='item-heading'><strong>"+esc(j.prompt.slice(0,70))+"</strong>"+badge(jobLabels[j.status])+"</div>").join(""):"<p>کاری در انتظار رسیدگی نیست.</p>")+
+        "<div class='actions'>"+button("desk-tasks","مدیریت و ثبت کار","primary")+button("open-proactive","پیگیری و اعلان‌ها")+"</div></section>"+
+        "<section><div class='section-head'><h2>مدل در اولویت</h2>"+badge(r.preferred==="auto"?"خودکار":"دستی")+"</div><p dir='ltr'>"+esc(r.model)+"</p><div class='actions'>"+button("open-models","مدیریت مدل‌ها")+button("open-experience","عملکرد مدل‌ها")+"</div></section>"+
+        "<details><summary>داده‌ها و پشتیبان‌گیری</summary><div class='stats'>"+stat("حافظه",r.memories)+stat("مهارت",r.skills)+"</div>"+button("backup","پشتیبان‌گیری")+"</details>";
+
+
+
     }else if(view==="memory"){
       const results=await Promise.all([api("memories?q="+encodeURIComponent(memoryQuery)),api("memory/stats"),memoryQuery?api("memory/search?q="+encodeURIComponent(memoryQuery)):Promise.resolve(null)]);r=results[0];const stats=results[1],search=results[2];
       html="<section><div class='section-head'><h2>حافظه هوشمند</h2>"+badge(stats.semanticEnabled?"معنایی فعال":"جست‌وجوی محلی",stats.semanticEnabled?"good":"")+"</div><div class='stats'>"+stat("حافظه پایدار",stats.facts)+stat("پیام اخیر",stats.messages)+stat("گزیده آرشیوی",stats.archives)+stat("نمایه‌شده",stats.indexed)+"</div><div class='actions'>"+button("toggle-semantic",stats.semanticEnabled?"غیرفعال‌سازی معنایی":"فعال‌سازی معنایی","",stats.semanticEnabled?"off":"on")+"</div><p class='muted'>"+(stats.semanticEnabled?"نمایه‌سازی با Workers AI؛ غیرفعال کردن، بردارهای ذخیره‌شده را پاک می‌کند.":"برای یافتن موارد بر اساس مفهوم، می‌توانی پردازش معنایی در Workers AI را فعال کنی.")+"</p>"+field("جست‌وجوی هوشمند","memory-search","مثلاً پروژه‌ای که هفته قبل درباره‌اش صحبت کردیم","text",memoryQuery)+"<div class='actions'>"+button("search-memory","جست‌وجوی مرتبط","primary")+(memoryQuery?button("clear-memory-search","نمایش همه"):"")+"</div>"+(search?"<p class='muted'>"+(search.semantic?"جست‌وجوی معنایی + متنی":"جست‌وجوی متنی")+"</p>"+listContent(search.items,x=>"<div class='item'><div class='item-heading'>"+badge(x.kind==="memory"?"حافظه #"+x.id:x.kind==="archive"?"گزیده آرشیوی":"گفتگوی قبلی",x.kind==="memory"?"active":"")+(x.created_at?"<small>"+esc(new Date(x.created_at).toLocaleDateString("fa-IR"))+"</small>":"")+"</div><p>"+esc(x.content)+"</p>"+(x.kind==="archive"?"<div class='actions'>"+button("delete-archive","حذف گزیده","danger",x.id)+"</div>":"")+"</div>","مورد مرتبطی پیدا نشد."):"<p class='muted'>حافظه‌ها و گفتگوهای قبلی را جست‌وجو کن.</p>")+"</section><section><h2>افزودن حافظه</h2>"+area("محتوا","new-memory","","متن یا نکته‌ای که ربات به خاطر بسپارد")+field("دسته‌بندی","new-memory-category","پروژه، ترجیح، کار")+"<div class='actions'>"+button("add-memory","افزودن حافظه","primary")+"</div></section><section><h2>حافظه‌های ثبت‌شده</h2>"+listContent(r.items,x=>"<div class='item'><label class='field'>محتوا<textarea class='mem-content'>"+esc(x.content)+"</textarea></label><label class='field'>دسته‌بندی<input class='mem-category' value='"+esc(x.category||"general")+"'></label><div class='actions'>"+button("edit-memory","ذخیره ویرایش","primary",x.id)+button("delete-memory","حذف","danger",x.id)+"</div></div>","حافظه‌ای پیدا نشد.")+"</section>";
@@ -428,7 +439,7 @@ async function go(view,{scroll=true}={}){
     }
     if(ticket!==revision)return;
     $("view").innerHTML=head(view)+(html||"<section>"+empty("داده‌ای برای نمایش نیست.")+"</section>");
-    if(["live","tasks"].includes(view))jobTimer=setTimeout(()=>pollJobView(view,ticket),1500);
+    if(view==="tasks")jobTimer=setTimeout(()=>pollJobView(view,ticket),1500);
   }catch(error){
     if(ticket!==revision)return;
     $("view").innerHTML=head(view)+"<section><h2>دریافت اطلاعات ناموفق بود</h2><p class='muted'>"+esc(error.message)+"</p>"+button("retry","تلاش دوباره","primary")+"</section>";
@@ -446,18 +457,25 @@ async function act(action,btn){
     if(btn){btn.disabled=true;btn.textContent="در حال انجام…"}
     if(action==="open-proactive"){await go("proactive");return}
     if(action==="open-experience"){await go("experience");return}
-    if(action==="live-send"||action==="job-create"){
-      const live=action==="live-send",input=$(live?"live-prompt":"job-prompt"),web=$(live?"live-web":"job-web").checked;
-      if(!input.value.trim())throw Error("متن درخواست را وارد کن.");
-      const prompt=input.value,id=crypto.randomUUID();
-      if(web&&!confirm("عبارت‌های جست‌وجوی عمومی به سرویس جست‌وجوی وب ارسال می‌شوند. ادامه؟"))return;
-      await api("jobs","POST",{id,kind:live?"chat":"task",prompt,web});
-      input.value="";const data=await api("jobs?kind="+(live?"chat":"task"));
-      const target=$(live?"live-chat":"task-list");if(target){target.innerHTML=renderJobList(data.items,live);if(live){$("live-core").className="orb thinking";$("live-state").textContent="در حال پاسخ‌گویی"}}
-      done(live?"پیام ارسال شد":"وظیفه ثبت شد");return;
+    if(action==="desk-tasks"){await go("tasks");return}
+    if(action==="job-create"){
+      const input=$("job-prompt"),web=$("job-web").checked;
+      if(!input.value.trim())throw Error("هدف را بنویس.");
+      if(web&&!confirm("اجازه جست‌وجوی عمومی وب؟"))return;
+      await api("jobs","POST",{id:crypto.randomUUID(),kind:"task",prompt:input.value,web});
+      await go("tasks");done("کار ثبت شد");return;
     }
-    if(action==="live-record"){await startOrStopRecording();return}
-    if(action==="job-speak"){await speakLive(id);return}
+
+
+
+
+
+
+
+
+
+
+
     if(["job-pause","job-resume","job-cancel","job-like","job-dislike","job-delete"].includes(action)){
       if(["job-cancel","job-delete"].includes(action)&&!confirm(action==="job-delete"?(origin==="live"?"رکورد این گفتگو حذف شود؟ برای پاک کردن تاریخچه مشترک از /reset استفاده کن.":"این رکورد حذف شود؟"):"وظیفه لغو شود؟"))return;
       const mapped={"job-pause":"pause","job-resume":"resume","job-cancel":"cancel","job-like":"rate","job-dislike":"rate","job-delete":"delete"};
@@ -519,7 +537,7 @@ $("view").addEventListener("keydown",event=>{if(event.key==="Enter"&&event.targe
 $("refresh").addEventListener("click",()=>{if(authenticated&&!actionBusy)go(currentView,{scroll:false})});
 (async()=>{try{
   if(!init)throw Error("نشست تلگرام در دسترس نیست");
-  const state=await api("state");authenticated=true;$("status").textContent="نشست امن · "+state.owner;await go("home");
+  const state=await api("state");authenticated=true;$("status").textContent="متصل";await go("home");
 }catch(error){$("status").textContent="نشست تأیید نشد";$("view").setAttribute("aria-busy","false");$("view").innerHTML="<section><h1>ورود از طریق تلگرام</h1><p class='muted'>مینی‌اپ را از داخل ربات با دستور /dashboard باز کن.</p><p class='muted'>"+esc(error.message)+"</p></section>";$("refresh").disabled=true;document.querySelectorAll("#nav button").forEach(b=>b.disabled=true)}})();
 </script></body></html>`;
   return new Response(html,{headers:{

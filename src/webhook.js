@@ -73,6 +73,7 @@ export default {
 
       let text = String(msg.text || msg.caption || "").trim();
       ctx.waitUntil(typing(env, chatId));
+      if((!isVoiceMsg||msg.audio&&/^\/saveaudio(?:\s|$)/i.test(text))&&await assistantRoute(env,chatId,msg,text))return new Response("OK");
       let voiceCfg=null;
       if(isVoiceMsg){
         voiceCfg=await getVoiceConfig(env);

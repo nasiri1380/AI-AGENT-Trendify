@@ -109,3 +109,53 @@ test("research flags unsupported links and single domain",()=>{
  const t=makeEnv();const r=t.context.auditResearch("see https://example.org",["https://example.com/"]);
  assert.match(r,/دامنه/);assert.match(r,/لینک/);
 });
+test("Scoped graph reads two hops without mixing projects",async()=>{
+ const {context:c,env}=makeEnv();await c.ensureSchema(env);
+ for(const q of ["alpha | owns | beta","beta | requires | gamma"])await c.assistantRoute(env,"123",{},"/linkfact "+q);
+ assert.equal((await c.graphContext(env,'["123",""]',"alpha")).length,2);
+ assert.equal((await c.graphContext(env,'["123","other"]',"alpha")).length,0);
+});
+test("image studio posts reference as multipart, returns binary to Telegram",async()=>{
+ const {context:c,env}=makeEnv();let data,output;
+ c.fetchTelegramImage=async()=>({b64:"AQID",mime:"image/png"});
+ env.AI={run:async(_,x)=>{data=await new Response(x.multipart.body,{headers:{"content-type":x.multipart.contentType}}).formData();return {image:"iVBORw0KGgo="}}};
+ c.sendBinaryDocument=async(e,ch,name)=>{output=name;return true};
+ await c.imageStudio(env,"123",{photo:[{}]},"افقی",true);
+ assert.equal(data.get("input_image_0").size,3);assert.equal(data.get("width"),"1536");assert.equal(output,"Trendify.png");
+});
+test("music only sends a saved Telegram file, link intent bypasses library",async()=>{
+ const {env,context:c,calls}=makeEnv();await c.ensureSchema(env);
+ await c.assistantRoute(env,"123",{audio:{file_id:"owned"}},"/saveaudio sunrise");
+ await c.musicFromLibrary(env,"آهنگ sunrise");assert.equal(calls.at(-1).audio,"owned");
+ assert.equal(c.wantsLink("لینک آهنگ"),true);assert.equal(c.wantsLink("خودشو نه لینک"),false);
+});
+test("PDF delivery refuses HTML, permits bounded PDF, never follows redirect",async()=>{
+ const {env,context:c}=makeEnv();let count=0;
+ c.sendBinaryDocument=async()=>{count++;return true};
+ const rows=[{title:"manual",url:"https://manual.example/manual.pdf"}];
+ for(const data of ["<html>","%PDF-1.7\n"+"X".repeat(54)+"%%EOF"]){
+   c.fetch=async(u,o)=>{assert.equal(o.redirect,"manual");return new Response(data)};
+   await c.deliverPublicPdf(env,rows,"manual");
+ }assert.equal(count,1);
+});
+test("four independent product queries deduplicate sources; verifier rejects partial support",async()=>{
+ const {env,context:c}=makeEnv();let n=0;
+ c.webSearchRows=async()=>{n++;return [{url:"https://a.example/",text:"گوشی"}]};
+ assert.equal((await c.searchAcross(env,"قیمت گوشی")).rows.length,1);assert.equal(n,4);
+ c.callAI=async()=>JSON.stringify({keep:[1]});
+ assert.equal((await c.verifyEvidence(env,["a","b"],[],"q",Date.now()+1e11)).join(),"b");
+});
+test("partial completion cannot count as a final response",async()=>{
+ const {env,context:c}=makeEnv();
+ env.AI={run:async()=>({choices:[{message:{content:"half"},finish_reason:"length"}]})};
+ assert.ok(vm.runInContext("isAIError",c)(await c.callWorkersAI(env,[])));
+});
+test("watch avoids duplicate notifications for unchanged sources",async()=>{
+ const {env,context:c,sql,now}=makeEnv();await c.ensureSchema(env);
+ c.webSearchRows=async()=>[{url:"https://example.org",title:"News",text:"update"}];
+ await c.assistantRoute(env,"123",{},"/watch اخبار علمی");
+ for(const d of ["1","2"])await c.followUpTick(env,d,now());
+ assert.equal(sql.prepare("select count(*) n from proactive_outbox where kind='watch'").get().n,1);
+ await c.assistantRoute(env,"123",{},"/watch off");
+ assert.equal(sql.prepare("select count(*) n from proactive_outbox where kind='watch'").get().n,0);
+});

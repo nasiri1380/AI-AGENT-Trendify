@@ -32,7 +32,7 @@ test("Telegram start > menu > team > reply > task and project chat",async()=>{
  await Promise.all(jobs);assert.equal(ans.status,200);return t.calls.at(-1)};
  const msg=(text,reply_to_message)=>send({message:{message_id:uid+10,chat,from,text,reply_to_message}});
  const click=data=>send({callback_query:{data,id:String(uid),message:{chat,message_id:42},from}});
- const home=await msg("/start");assert.equal(home.reply_markup.inline_keyboard.length,3);
+ const home=await msg("/start");assert.equal(home.reply_markup.inline_keyboard.length,4);
  await click("ui:tools");const team=await click("ui:team");
  const created=await msg("تحلیل فروش دوره", {...team,from:{id:555,is_bot:true}});
  assert.match(created.text,/صف/);
