@@ -79,6 +79,13 @@ async function ensureSchema(env) {
     if (!haveUsage.has(name)) await ensureColumn(env,"usage_daily",name,type);
   }
   await env.DB.prepare("CREATE TRIGGER IF NOT EXISTS clear_fact AFTER DELETE ON memories BEGIN DELETE FROM fact_meta WHERE id=OLD.id; END").run();
+  await env.DB.batch([
+    q("CREATE TABLE IF NOT EXISTS brain_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT,fact INTEGER NOT NULL,changed INTEGER NOT NULL,payload TEXT NOT NULL)"),
+    q("CREATE INDEX IF NOT EXISTS brain_fact ON brain_revisions(fact,changed)"),
+    q("CREATE TRIGGER IF NOT EXISTS brain_forget AFTER DELETE ON memories BEGIN DELETE FROM brain_revisions WHERE fact=OLD.id; END"),
+    q("CREATE TABLE IF NOT EXISTS brain_outcomes(id TEXT PRIMARY KEY,kind TEXT,route TEXT,tools TEXT,ok INTEGER,reason TEXT,created INTEGER,rating INTEGER DEFAULT 0)"),
+    q("CREATE INDEX IF NOT EXISTS brain_kind ON brain_outcomes(kind,created)")
+  ]);
   await ensureReminderSchema(env);
   initializedSchemas.add(env.DB);
 }

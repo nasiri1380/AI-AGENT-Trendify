@@ -65,9 +65,9 @@ async function changeFact(c,a){
   }
   const stmt=a.id?db.prepare("UPDATE memories SET content=?,category=? WHERE id=? AND content=?").bind(content,category,a.id,old.content):
     db.prepare("INSERT INTO memories(content,category,created_at) VALUES(?,?,?)").bind(content,category,Date.now());
-  const meta=db.prepare("INSERT INTO fact_meta(id,source,confidence,expires,slot) SELECT id,?,?,?,? FROM memories WHERE content=? AND (? IS NULL OR id=?) ON CONFLICT(id) DO UPDATE SET source=excluded.source,confidence=excluded.confidence,expires=excluded.expires,slot=coalesce(excluded.slot,slot)")
+  const meta=db.prepare("INSERT INTO fact_meta(id,source,confidence,expires,slot) SELECT id,?,?,?,? FROM memories WHERE changes()=1 AND content=? AND (? IS NULL OR id=?) ON CONFLICT(id) DO UPDATE SET source=excluded.source,confidence=excluded.confidence,expires=excluded.expires,slot=coalesce(excluded.slot,slot)")
     .bind(key,a.confidence||null,a.days?Date.now()+86400000*a.days:null,slot,content,a.id||null,a.id||null);
-  return [[stmt,meta],"EXISTS(SELECT 1 FROM fact_meta p JOIN memories m ON m.id=p.id WHERE p.source=? AND m.content=?)",[key,content],"حافظه ثبت شد · "+content];
+  return [a.id?[await priorFact(env,a.id,old.content),stmt,meta]:[stmt,meta],"EXISTS(SELECT 1 FROM fact_meta p JOIN memories m ON m.id=p.id WHERE p.source=? AND m.content=?)",[key,content],"حافظه ثبت شد · "+content];
 }
 async function changeReminder({env,chat,step,key},a){
   const id=a.id||key,at=Date.parse(a.at),db=env.DB;
@@ -92,12 +92,13 @@ async function commitStep(c,def){
   if(await decryptSecret(env,(await db.prepare("SELECT result FROM flow_receipts WHERE token=?").bind(key).first()).result)!==result)throw Error("unverified");
   return result;
 }
-registerStep("schedule","task, ISO offset and duration",{title:"text",at:"text",minutes:"int"},"write",async({env,key},a)=>{
+registerStep("schedule","task, ISO offset and duration",{title:"text",at:"text",minutes:"int",goalId:"text?"},"write",async({env,key,chat,f},a)=>{
   const start=Date.parse(a.at),end=start+a.minutes*60000,now=Date.now();
   if(!Number.isFinite(start)||start<=now||a.minutes>1440)throw Error("invalid");
-  if((await plannerBusyBlocks(env,start,end)).length)throw Error("conflict");
-  const stmt=env.DB.prepare("INSERT INTO planner_events(id,title,start_at,end_at,status,source,created_at,updated_at) SELECT ?,?,?,?,'scheduled','workflow',?,? WHERE "+PLANNER_CONFLICT_SQL)
-    .bind(key,a.title,start,end,now,now,"",end,start,start);
+  if((await plannerBusyBlocks(env,start,end)).length||(await examBlocks(env,chat,f.project,await plannerTimezone(env),start,end)).length)throw Error("conflict");
+  if(a.goalId&&!await env.DB.prepare("SELECT id FROM planner_goals WHERE id=? AND status='active' AND (deadline_at IS NULL OR deadline_at>=?)").bind(a.goalId,end).first())throw Error("conflict");
+  const stmt=env.DB.prepare("INSERT INTO planner_events(id,title,start_at,end_at,status,source,goal_id,created_at,updated_at) SELECT ?,?,?,?,'scheduled','workflow',?,?,? WHERE "+PLANNER_CONFLICT_SQL)
+    .bind(key,a.title,start,end,a.goalId||null,now,now,"",end,start,start);
   return [stmt,"EXISTS(SELECT 1 FROM planner_events WHERE id=? AND start_at=? AND end_at=?)",[key,start,end],"کار ثبت شد · "+a.title+" · "+a.at];
 });
 registerStep("read_file","pinned Telegram document",{find:"text?"},"private",async({env,f,scope},a)=>{

@@ -1860,3 +1860,120 @@ test("V2 private-off goal cannot ask for memory or old file via nested plan",asy
     assert.throws(()=>c.flowPlan([{id:"a",tool,args:tool==="history"?{query:"x"}:{}}],{steps:[],contract}));
   }
 });
+
+test("Superbrain chooses coverage over a short plan and rejects invalid candidates",()=>{
+  const {context:c}=makeEnv();
+  const request="قیمت لپ تاپ را تحقیق کن و فردا یادم بنداز";
+  const first={id:"a",tool:"research",args:{query:"لپ تاپ"}};
+  const second={id:"b",tool:"remind",args:{title:"demo",at:"2027-01-03T10:00:00+03:30"},after:["a"]};
+  const plan={steps:[first],alternatives:[{steps:[{tool:"run_code",id:"x"}]},{steps:[first,second]}]};
+  const chosen=c.chooseStrategy(plan,request,"",c.brainPolicy(request));
+  assert.equal(chosen.steps.length,2);assert.equal(chosen.comparison.length,2);
+  assert.equal(c.brainPolicy(request,undefined,"eco").compare,false);
+  assert.equal(c.brainPolicy("فوری "+request).compare,false);
+});
+test("Superbrain requires separate receipts for repeated owner objectives",()=>{
+  const {context:c}=makeEnv(),contract=c.effectiveContract("دو یادآور برای هفته بعد تنظیم کن",{outcomes:["remind"]});
+  assert.equal(contract.counts.remind,2);
+  const f={contract,steps:[{ok:true,tool:"remind"}]};
+  assert.ok(c.missingProof(f).includes("remind"));
+  f.steps.push({ok:true,tool:"remind"});assert.equal(c.missingProof(f).length,0);
+  assert.equal(c.unverifiableClaim(f,"جلسه در تقویم ثبت شد"),true);
+  assert.equal(c.unverifiableClaim(f,"فایل را فرستادم"),true);
+});
+test("Superbrain reminder confirmation cannot substitute for a calendar write",async()=>{
+  const t=await flowFixture([{tool:"remind",id:"a",args:{title:"demo",at:"2027-01-03T10:00:00+03:30"}}]);
+  await t.run();await t.approve();await t.run();
+  t.c.callAI=async()=>JSON.stringify({answer:"جلسه در تقویم ثبت شد",complete:true});
+  await t.run();assert.equal(t.row().status,"failed");
+  assert.doesNotMatch(t.calls.at(-1).text,/جلسه در تقویم ثبت شد/);
+});
+test("Superbrain exam in memory alone blocks both proposed calendar time and free intervals",async()=>{
+  const steps=[{id:"a",tool:"availability",args:{days:2}},{id:"b",tool:"schedule",args:{title:"درس",minutes:60,at:"2026-12-21T10:00:00+03:30"}}];
+  const t=await flowFixture(steps);
+  await t.c.setSetting(t.env,'exam_schedule:["123",""]',JSON.stringify({rows:[{title:"زبان",key:"2026-12-21",minute:600,end:660}]}));
+  await t.run();
+  const free=JSON.parse((await t.data()).steps[0].data).free;
+  assert.ok(free.length>=2);
+  const at=Date.parse("2026-12-21T10:10:00+03:30");
+  assert.ok(!free.some(([a,b])=>Date.parse(a)<=at&&Date.parse(b)>at));
+  await t.run();await t.approve();await t.run();
+  assert.equal((await t.data()).steps[1].error,"conflict");
+  assert.equal(t.sql.prepare("SELECT count(*) n FROM planner_events").get().n,0);
+});
+test("Superbrain approval links an active long goal to a real session and reads progress",async()=>{
+  const t=await flowFixture([{id:"a",tool:"new_goal",args:{title:"پایتون",at:"2027-04-10T18:00:00+03:30",minutes:90}}],"یک هدف برای یادگیری پایتون ثبت کن");
+  await t.run();assert.equal((await t.c.goalProgress(t.env)).length,0);await t.approve();await t.run();
+  const [goal]=await t.c.goalProgress(t.env);assert.equal(goal.weekly_minutes,90);
+  t.c.callAI=async()=>JSON.stringify({steps:[{id:"b",tool:"schedule",args:{title:"جلسه",at:"2026-12-21T12:00:00+03:30",minutes:45,goalId:goal.id}}]});
+  await t.run();await t.run();await t.approve();await t.run();
+  const row=t.sql.prepare("SELECT * FROM planner_events").get();
+  assert.equal(row.goal_id,goal.id);assert.equal((await t.c.goalProgress(t.env))[0].next_at,row.start_at);
+  t.tick(86400000);await t.c.settleMission(t.env,row.id,"done","");
+  assert.equal((await t.c.goalProgress(t.env))[0].done_minutes,45);
+  await t.c.brainPanel(t.env,"123");assert.match(t.calls.at(-1).text,/پایتون/);
+});
+test("Superbrain confidential revision history is owner-only and removed with parent",async()=>{
+  const {sql,env,context:c,calls}=makeEnv();env.VAULT_KEY="fixture";await c.ensureSchema(env);
+  sql.exec("INSERT INTO memories(id,content,created_at) VALUES(1,'old fact',10)");
+  assert.ok(await c.dashboardFact(env,1,"new fact","profile"));
+  const v=sql.prepare("SELECT * FROM brain_revisions").get();assert.ok(!v.payload.includes("old fact"));
+  await c.factHistory(env,"123","1");assert.match(calls.at(-1).text,/old fact/);
+  sql.exec("DELETE FROM memories WHERE id=1");assert.equal(sql.prepare("SELECT count(*) n FROM brain_revisions").get().n,0);
+});
+test("Superbrain critic fails closed, bounds revision, never delivers rejected claims",async()=>{
+  const t=await flowFixture([{id:"a",tool:"clock"}],"با دقت بالا بررسی کن");
+  let reviews=0;
+  t.c.callAI=async(e,m,o)=>{o.trace.used="qwen";if(o.reviewOf){reviews++;return JSON.stringify({pass:false,reason:"contradiction"})}return JSON.stringify({complete:true,answer:"unsupported"})};
+  await t.run();await t.run();await t.run();await t.run();assert.equal(reviews,3);
+  assert.equal(t.row().status,"failed");assert.doesNotMatch(t.calls.at(-1).text,/unsupported/);
+});
+test("Superbrain explicit offline constraint survives discovery, proposal and direct calls",()=>{
+  const {context:c,env}=makeEnv(),contract=c.goalContract("بدون اینترنت تحلیل کن و سپس گزارش بده");
+  assert.equal(c.directGate(contract,{tool:"web_search"},"",false),false);
+  assert.doesNotMatch(c.toolDirectory({...env,TAVILY_API_KEY:"fake"},{contract}),/web_search|read_url|research/);
+  assert.throws(()=>c.flowPlan([{id:"x",tool:"read_url",args:{url:"https://example.com"}}],{steps:[],contract}));
+});
+test("Superbrain owner feedback is updatable without double-counting or storing prompts",async()=>{
+  const t=await flowFixture([{id:"a",tool:"clock"}],"secret private scenario");
+  t.c.callAI=async()=>JSON.stringify({complete:true,answer:"پاسخ"});
+  await t.run();await t.run();const id=t.row().id;
+  await t.c.rateBrain(t.env,"999",id,-1);assert.equal(t.sql.prepare("SELECT rating FROM brain_outcomes").get().rating,0);
+  await t.c.rateBrain(t.env,"123",id,1);await t.c.rateBrain(t.env,"123",id,-1);
+  const rows=t.sql.prepare("SELECT * FROM brain_outcomes").all();
+  assert.equal(rows.length,1);assert.equal(rows[0].rating,-1);assert.doesNotMatch(JSON.stringify(rows),/secret private/);
+});
+test("Superbrain exact clock lookup consumes zero model calls",async()=>{
+  const {env,context:c}=makeEnv();let n=0;c.callAI=async()=>{n++;return "fake"};
+  const result=await c.agentTurn(env,"123","ساعت چنده؟");assert.ok(result.text.length);assert.equal(n,0);
+});
+test("Superbrain read-only constraint rejects injected actions even after planning",async()=>{
+  const {context:c,env,sql}=makeEnv();await c.ensureSchema(env);env.VAULT_KEY="fixture";
+  const request="امتحانات و وقت خالی را بررسی کن، چیزی در تقویم ثبت نکن";
+  const contract=c.effectiveContract(request,{outcomes:["schedule"]});
+  assert.ok(contract.noWrite);assert.ok(!contract.required.includes("schedule"));
+  assert.doesNotMatch(c.toolDirectory(env,{contract}),/new_goal|^schedule |^remember /m);
+  assert.throws(()=>c.flowPlan([{id:"a",tool:"schedule",args:{title:"test",minutes:60,at:"2027-01-03T10:00:00+03:30"}}],{steps:[],contract}));
+  assert.equal(c.directGate(contract,{tool:"http_request",method:"POST"},request,false),false);
+  c.callAI=async()=>'پیشنهاد\n###LEARN### {"memories":["do not store"]}';
+  await c.agentTurn(env,"123","فقط تحلیل کن و ذخیره نکن");
+  assert.equal(sql.prepare("SELECT count(*) n FROM memories").get().n,0);
+});
+test("Superbrain explicit clock and goal corpus has stable routing and proof coverage",()=>{
+  const {context:c}=makeEnv();
+  const cases=[
+    ["دو یادآور تنظیم کن","plan",["remind"]],
+    ["تا اولین امتحان چند روز مونده؟","calendar",["exams"]],
+    ["برای سه ماه آینده یادگیری پایتون رو مدیریت کن","plan",["goal"]],
+    ["قیمت دوربین رو بررسی کن و نتیجه رو ذخیره کن","plan",["evidence","memory_write"]],
+    ["امتحانات و وقت خالی برای مطالعه رو بررسی کن","plan",["exams","calendar"]],
+    ["قیمت لپ تاپ رو جستجو کن و فردا یادم بنداز","plan",["evidence","remind"]],
+    ["سلام","model",[]],["درود","model",[]],
+    ["قیمت امروز را تحقیق کن و گزارش PDF بساز","plan",["evidence"]],
+    ["برنامه امتحانات این ترم منو بفرست","calendar",["exams"]]
+  ];
+  for(const [text,route,keys] of cases){
+    assert.equal(c.coreRoute(text),route,text);
+    assert.deepEqual([...c.goalContract(text).required].sort(),keys.sort(),text);
+  }
+});

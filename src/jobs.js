@@ -325,7 +325,8 @@ async function runProactive(env,now=Date.now()){
       const text="☀️ برنامه امروز · مأموریت‌ها\n"+((events.results||[]).map(e=>"• "+format(e.start_at)+" — "+e.title).join("\n")||"مأموریتی برای امروز ثبت نشده.")+"\n\nیادآوری‌ها:\n"+((reminders.results||[]).map(e=>"• "+format(e.remind_at)+" — "+e.title).join("\n")||"یادآوری باقی‌مانده‌ای ثبت نشده.")+"\nمأموریت‌های عقب‌افتاده: "+(overdue?.n||0);
       const upcoming=(await storedExams(env,String(env.OWNER_ID),"").catch(()=>[])).filter(r=>r.key>=day&&r.key<=plannerShiftDate(day,7));
       const extra=upcoming.length?"\n\nامتحان‌های هفت روز آینده\n"+showExamSchedule(upcoming.slice(0,5)):"";
-      await enqueueProactive(env,"morning:"+day,"morning",text+extra,now);
+      const goals=(await goalProgress(env,now)).filter(x=>x.weekly_minutes>x.done_minutes&&!x.next_at).slice(0,2);
+      await enqueueProactive(env,"morning:"+day,"morning",text+extra+(goals.length?"\n\nهدف‌های بدون جلسه بعدی\n"+goalLines(goals,tz):""),now);
     }
     if(cfg.overdue&&minute>=720&&!await env.DB.prepare("SELECT id FROM proactive_outbox WHERE id=?").bind("overdue:"+day).first()){
       const r=await env.DB.prepare("SELECT title,end_at FROM planner_events WHERE "+missionWhere+" AND status='scheduled' AND end_at<=? ORDER BY end_at DESC LIMIT 6").bind(now).all();

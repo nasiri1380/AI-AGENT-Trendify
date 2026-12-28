@@ -84,7 +84,7 @@ export default {
       ctx.waitUntil(typing(env, chatId));
       if(!isVoiceMsg&&!isFileMsg&&!isImageMsg&&await budgetCommand(env,chatId,text))return new Response('OK');
       if(!isVoiceMsg&&!isFileMsg&&!isImageMsg&&await repairCommand(env,chatId,text))return new Response("OK");
-      if(coreRoute(text)!=="plan"&&(!isVoiceMsg||msg.audio&&/^\/saveaudio(?:\s|$)/i.test(text))&&await assistantRoute(env,chatId,msg,text,reference))return new Response("OK");
+      if((text.startsWith("/")||!goalContract(text).noWeb&&!goalContract(text).noWrite)&&coreRoute(text)!=="plan"&&(!isVoiceMsg||msg.audio&&/^\/saveaudio(?:\s|$)/i.test(text))&&await assistantRoute(env,chatId,msg,text,reference))return new Response("OK");
       let voiceCfg=null;
       if(isVoiceMsg){
         voiceCfg=await getVoiceConfig(env);
@@ -96,6 +96,10 @@ export default {
       }
 
       const route=coreRoute(text,{reference,media:isImageMsg||isFileMsg});
+      const readOnly=!text.startsWith("/")&&goalContract(text).noWrite;
+      if(!reference&&!isImageMsg&&!isFileMsg&&!isVoiceMsg&&exactClock(text,env)){
+        await send(env,chatId,exactClock(text,env));return new Response("OK");
+      }
       if(reference&&(isVoiceMsg||isImageMsg||isFileMsg||!text.startsWith("/")||/^\/(?:plan|planner)(?:@\w+)?\s+\S/i.test(text))){
         if(!isVoiceMsg&&!isImageMsg&&!isFileMsg)text=text.replace(/^\/(?:plan|planner)(?:@\w+)?\s+/i,"");
         const out=await replyTurn(env,msg,chatId,text,reference,claimedUpdateId,isVoiceMsg);
@@ -134,7 +138,7 @@ export default {
 
       // Explicit relative reminder requests have a deterministic path; an LLM must
       // not be able to silently skip registration or hallucinate a tool outage.
-      if (!isImageMsg && !isFileMsg && route!=="plan") {
+      if (!isImageMsg && !isFileMsg && route!=="plan"&&!readOnly) {
         const reminder = parseRelativeReminderRequest(text);
         if (reminder) {
           const key = Number.isInteger(msg.message_id) ? "message:"+msg.message_id :
@@ -151,7 +155,7 @@ export default {
         }
       }
 
-      if(!isImageMsg&&!isFileMsg&&route!=="plan"){
+      if(!isImageMsg&&!isFileMsg&&route!=="plan"&&!readOnly){
         const report=agendaIntent(text);
         if(report){await send(env,chatId,await agendaReport(env,report,text));return new Response("OK");}
         if(examScheduleIntent(text)||examQuestion(text)){const reply=await handlePlannerRequest(env,chatId,text);if(reply){await send(env,chatId,reply);return new Response("OK")}}

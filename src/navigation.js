@@ -81,12 +81,13 @@ async function panel(env,chatId,key="home",id="",mid){
       text=key==="research"?"تحقیق با منبع\nفقط موضوع عمومی بنویس. عبارت جستجو به سرویس وب ارسال می‌شود.":key==="team"?"تیم تخصصی\nپژوهشگر، توسعه‌دهنده و بازبین روی مسئله کار می‌کنند.":"کار طولانی\nمراحل کار ذخیره می‌شن و نتیجه همین‌جا میاد.";
       text+="\n\nروی همین پیام ریپلای کن و درخواستت رو بنویس.";
       rows=[[nav("کارهای من","jobs"),...back]];break;
+    case "brain":return brainPanel(env,chatId);
     case "flows":return flowCommand(env,chatId,id);
     case "jobs":{
       const list=(await listDurableJobs(env,chatId)).slice(0,6);
       text=list.length?"کارهای اخیر\nبرای جزئیات و کنترل، یک کار رو انتخاب کن.":"هنوز کاری ثبت نکردی.";
       rows=list.filter(j=>j.id.length<=48).map(j=>[nav((JOB_LABELS[j.status]||"")+" · "+j.prompt.slice(0,28),"job:"+j.id)]);
-      rows.push([nav("کارهای چندمرحله‌ای","flows")],[nav("＋ کار جدید","new","primary"),nav("↻ تازه‌سازی","jobs")],back);break;
+      rows.push([nav("نمای شخصی","brain"),nav("کارهای چندمرحله‌ای","flows")],[nav("＋ کار جدید","new","primary"),nav("↻ تازه‌سازی","jobs")],back);break;
     }
     case "job":case "pause":case "resume":case "stop":case "up":case "down":{
       const action={pause:"pause",resume:"resume",stop:"cancel",up:"rate",down:"rate"}[key];
@@ -118,7 +119,7 @@ async function panel(env,chatId,key="home",id="",mid){
   return send(env,chatId,text,reply_markup);
 }
 async function startPanel(env,chatId){
-  const commands=[["start","خانه"],["flow","پیگیری کارهای چندمرحله‌ای"],["budget","مصرف و سقف روزانه"],["doctor","سلامت و ترمیم"],["develop","ساخت فرایند متنی"],["fix","پیشنهاد اصلاح کد"],["shop","مقایسه خرید"],["pdf","جستجوی سند"],["music","کتابخانه موسیقی"],["image","ساخت تصویر"],["edit","ویرایش عکس"],["facts","روابط حافظه"],["watch","پایش روزانه"],["repo","تغییرات گیت‌هاب"],["free","زمان‌های آزاد"],["agenda","برنامه و تحلیل زمان"],["missions","مأموریت‌ها"],["fixed","برنامه ثابت"],["overdue","عقب‌افتاده‌ها"],["search","جستجوی وب"],["read","خواندن صفحه"],["tasks","کارهای من"],["project","پروژه‌ها"],["calendar","تقویم"],["model","مدل‌ها"],["dashboard","داشبورد"],["help","راهنمای کامل"]].map(([command,description])=>({command,description}));
+  const commands=[["start","خانه"],["brain","نمای شخصی و پیشرفت اهداف"],["flow","پیگیری کارهای چندمرحله‌ای"],["budget","مصرف و سقف روزانه"],["doctor","سلامت و ترمیم"],["develop","ساخت فرایند متنی"],["fix","پیشنهاد اصلاح کد"],["shop","مقایسه خرید"],["pdf","جستجوی سند"],["music","کتابخانه موسیقی"],["image","ساخت تصویر"],["edit","ویرایش عکس"],["facts","روابط حافظه"],["watch","پایش روزانه"],["repo","تغییرات گیت‌هاب"],["free","زمان‌های آزاد"],["agenda","برنامه و تحلیل زمان"],["missions","مأموریت‌ها"],["fixed","برنامه ثابت"],["overdue","عقب‌افتاده‌ها"],["search","جستجوی وب"],["read","خواندن صفحه"],["tasks","کارهای من"],["project","پروژه‌ها"],["calendar","تقویم"],["model","مدل‌ها"],["dashboard","داشبورد"],["help","راهنمای کامل"]].map(([command,description])=>({command,description}));
   await Promise.allSettled([tg(env,"setMyCommands",{scope:{type:"chat",chat_id:chatId},commands}),tg(env,"setChatMenuButton",{chat_id:chatId,menu_button:{type:"web_app",text:"داشبورد",web_app:{url:APP_URL}}})]);
   return panel(env,chatId);
 }

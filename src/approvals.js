@@ -60,6 +60,7 @@ async function handleCallback(env, cq) {
   const chatId = String(cq.message.chat.id);
   const [act, id] = String(cq.data || "").split(":");
   await tg(env, "answerCallbackQuery", { callback_query_id: cq.id }).catch(() => {});
+  if((act==="brainup"||act==="braindown")&&String(cq.from?.id)===chatId)return rateBrain(env,chatId,id,act==="brainup"?1:-1);
   if(["flowok","flowstop","flowpause","flowresume"].includes(act)){
     if(String(cq.from?.id)!==chatId||!ownsJob(env,chatId))return;
     return flowCommand(env,chatId,({flowok:"approve ",flowstop:"cancel ",flowpause:"pause ",flowresume:"resume "}[act])+id+" "+String(cq.data).split(":")[2]);

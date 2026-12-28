@@ -41,6 +41,8 @@ async function handleCommand(env, chatId, text, msgId) {
   const arg = rest.join(" ").trim();
 
   switch (cmd.split("@")[0]) {
+    case "/versions":return factHistory(env,chatId,arg);
+    case "/brain":if(arg==="tools")return send(env,chatId,capabilitySummary(env,await activeProject(env,chatId)));return arg==="stats"?brainStats(env,chatId):brainPanel(env,chatId);
     case "/flow":return flowCommand(env,chatId,arg);
     case "/free":{
       const tokens=normalizeReminderText(arg).split(/\s+/);

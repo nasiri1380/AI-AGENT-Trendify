@@ -2,12 +2,14 @@
 
 // اگر نوبت قبلی وسط کار قطع شده باشد (مثلاً محدودیت CPU/زمان)، نوبت بعدی آن را می‌فهمد
 async function agentTurn(env, chatId, userText, opts = {}) {
+  const local=!opts.reference&&!opts.image&&!opts.file&&exactClock(userText,env);
+  if(local)return {text:local,voiceText:local};
   const turnKey = "turn_started:" + String(chatId);
   const prevStart = parseInt((await getSetting(env, turnKey)) || "0", 10);
   const died = prevStart > 0 && Date.now() - prevStart > 90000;
   await setSetting(env, turnKey, String(Date.now()));
   try {
-    const web=coreRoute(userText)!=="plan"&&!opts.reference&&!opts.image&&!opts.file&&!userText.startsWith("[سیستم]")&&webRequest(userText);
+    const web=!goalContract(userText).noWeb&&coreRoute(userText)!=="plan"&&!opts.reference&&!opts.image&&!opts.file&&!userText.startsWith("[سیستم]")&&webRequest(userText);
     if(web){
       const name=opts.project??await activeProject(env,chatId);
       const scope=name?chatId+"/p/"+name:chatId;
@@ -55,6 +57,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
   }
 
   const contract=goalContract(userText);
+  const policy=brainPolicy(userText,contract,profile.mode);
   const recallStart=Date.now();
   const [persona, recall, skills, history, showLearn, services, taskRaw, lastFileRaw, lessons] = await Promise.all([
     getSetting(env, "persona"),
@@ -66,7 +69,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
     simple?[]:listServices(env),
     contract.privateOff?null:getSetting(env, "current_task"+suffix),
     contract.privateOff?null:getSetting(env, "last_file"+suffix),
-    simple?[]:experienceHints(env)
+    simple||contract.privateOff?[]:experienceHints(env)
   ]);
 
   let task = null;
@@ -119,7 +122,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
   await saveMessage(env, scope, "user", image ? `[تصویر] ${userText}` : file ? `[فایل: ${file.name}] ${userText}` : userText);
 
   if(contract.compound&&!isSystem&&env.VAULT_KEY){
-    const context={facts:recall.memories.slice(0,5).map(x=>redactRecall(x.content).slice(0,220)),shared,
+    const context={...personalBrief(links,recall.memories),shared,
       recent:reference||contract.privateOff?[]:messages.slice(1,-1).slice(-3).map(m=>fitText(redactRecall(m.content),650))};
     return planGoal(env,chatId,userText,project,reference,contract,messages,context,started);
   }
@@ -138,7 +141,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
     const remainingMs = Math.max(5000, DEADLINE_MS - (Date.now() - started) - 3000);
     raw = await callAI(env, messages, {
       smallerSystem:simple?null:()=>groqPrompt()+referenceRule+workflowRules,
-      shortChat:simple,max_tokens: simple?420:profile.mode==='eco'&&taskKind(userText)==='chat'?1800:3500, trace, task_kind:taskKind(userText,{image,voice}),
+      shortChat:simple,max_tokens: simple?420:policy.urgent&&policy.level<4&&!file&&!image?1200:profile.mode==='eco'&&taskKind(userText)==='chat'?1800:3500, trace, task_kind:taskKind(userText,{image,voice}),
       timeout_ms: Math.min(taskKind(userText)==="chat"?12000:19000, remainingMs), deadline_ms: started+DEADLINE_MS
     });
     if(isAIError(raw)&&raw.includes('/budget'))return {failed:true,text:raw.slice(AI_ERR.length).trim()};
@@ -166,7 +169,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
       break;
     }
 
-    if(contract.privateOff&&["personal_planner","search_history","read_file","edit_file"].includes(tool.tool))return {text:"برای رعایت درخواستت، اطلاعات شخصی را نخواندم."};
+    if(!directGate(contract,tool,userText,!!(reference||file||image||toolsUsed.length)))return {text:"برای حفظ حریم خصوصی این ابزار را اجرا نکردم. اگر لازم است عبارت جست‌وجو یا نشانی عمومی را مستقیم بفرست."};
     if(tool.tool==="list_tools"){
       if(!env.VAULT_KEY||attempted.has("list_tools"))return {failed:true,text:"فهرست ابزارها در دسترس نیست یا قبلاً دریافت شده."};
       attempted.add("list_tools");
@@ -240,8 +243,8 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
   }
 
   const split = splitReply(raw);
-  const learnRaw = split.learnRaw;
-  const reply = await autoFileize(env, chatId, await checkExamInterval(env,split.reply), sentFiles);
+  const learnRaw = contract.noWrite||contract.privateOff?"":split.learnRaw;
+  const reply = contract.noWrite||contract.privateOff?split.reply:await autoFileize(env, chatId, await checkExamInterval(env,split.reply), sentFiles);
   let finalReply = reply || (toolsUsed.length
     ? "مراحلی انجام شد ولی به جواب نهایی نرسیدم. بنویس «ادامه بده» تا از همین‌جا ادامه بدهم."
     : "جواب قابل‌فهمی نگرفتم. بنویس «ادامه بده» یا سؤالت را کوتاه‌تر بپرس.");
@@ -250,7 +253,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
   let debug;
   let proposal = "";
   let markup;
-  if (simple || !learnRaw.trim()) {
+  if (simple || contract.noWrite || contract.privateOff || !learnRaw.trim()) {
     debug = "(مدل بخش " + LEARN_MARK + " را ننوشت)";
   } else {
     debug = learnRaw.trim().slice(0, 1200);

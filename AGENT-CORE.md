@@ -1,4 +1,23 @@
-# GHAEM Agent Core V2
+# GHAEM Superbrain
+
+## Owner controls
+
+- /brain opens a personal view of the calendar, exams saved separately, next reminders, active goals and recent work. Also available from the tasks panel. Personal view is hidden in project mode.
+- /brain tools shows the workflow catalogue by access level. Availability is based on configuration, not a live service probe. /brain stats reports 30-day outcomes and explicit feedback.
+- /versions ID shows up to five recent versions of a corrected memory. Encrypted revisions start with this release for workflow and dashboard edits. They are deleted after 30 days or on deletion of the parent record. Copies in prior conversation or backups are independent.
+- /flow shows durable work. Use the existing approval buttons to accept precise write parameters. Rate completed tasks to update strategy scores.
+- Ask in Persian to register a goal with deadline and weekly minutes. Confirm the goal, then request study sessions using the saved goal. Progress uses completed linked events in the last seven days. Existing opt-in morning summaries include under-target goals without a next session. Goal records persist past the 24-hour workflow timeout. No private message is sent to another person.
+
+## Superbrain deployment and acceptance
+
+src/brain.js adds owner state, candidate ranking, policy, a critic, evidence checks, goal tracking and feedback. The existing specialized handlers are kept for exact commands, short requests, media and calendar actions. Mixed requests are recognized by hints and can also be proposed by the general model. Interpretation is heuristic. The planner can return up to three candidate plans. They are checked for valid capabilities, dependencies and identified objectives. Risk, writes, number of requests, depth and previous outcome data affect selection. Urgent or eco requests skip solicitation of extra candidates. A single valid plan is sufficient. No chain of thought is stored. The critic runs on deep or sensitive durable work and can use the same provider when alternatives are unavailable.
+
+The dashboard and workflows use additive D1 migrations. brain_outcomes contains bounded metadata and ratings, not conversation text. brain_revisions holds encrypted snapshots. No new keys required. Keep VAULT_KEY stable. Roll back to version 126 only after draining or pausing new work, since older releases cannot execute new tool names. Do not remove the added tables during rollback without a separate data review.
+
+### Validation scope
+
+Baseline 126 passed 196 tests. The new suite adds 12 tests including a ten-phrase route/obligation fixture. Compare using Node 24 and the commands below. Two synthetic Qwen planner probes exercised exam availability with changes forbidden and a three-month learning goal. Probes were generation-only. No owner data was supplied and no actions were run. Passing deterministic fixtures does not establish 98% natural-language accuracy or lower provider bills. Full external delivery, optional endpoints and rare multi-region interruption behavior remain outside this test suite. Autonomous source editing still requires the existing reviewed patch path. Code self-release is not enabled. The pre-existing 400 saved fact limit remains.
+
 
 ## Running and checking
 
