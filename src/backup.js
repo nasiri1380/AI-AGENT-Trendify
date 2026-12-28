@@ -68,7 +68,7 @@ async function ghDelete(env, path, sha) {
 async function backupToGitHub(env, prefix = "") {
   if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return false;
   const [memories, skills, persona, profilesRaw, activePersona, agentMemories, automations, modelSettings] = await Promise.all([
-    env.DB.prepare("SELECT content,category FROM memories ORDER BY id").all(),
+    env.DB.prepare("SELECT m.content,m.category,p.source,p.slot,p.expires,p.confidence FROM memories m LEFT JOIN fact_meta p ON p.id=m.id WHERE p.expires IS NULL OR p.expires>? ORDER BY m.id").bind(Date.now()).all(),
     env.DB.prepare("SELECT name,instructions,enabled FROM skills ORDER BY name").all(),
     getSetting(env, "persona"),
     getSetting(env, "persona_profiles"),
@@ -175,11 +175,13 @@ async function restoreFromGitHub(env) {
     result.skills=parsedSkills.length;
   }
   let mems=[];
-  if(memoriesJson){try{const a=JSON.parse(memoriesJson.text);if(Array.isArray(a))mems=a.filter(x=>x&&x.content).map(x=>({content:String(x.content),category:String(x.category||"general")}));}catch{}}
+  if(memoriesJson){try{const a=JSON.parse(memoriesJson.text);if(Array.isArray(a))mems=a.filter(x=>x&&x.content).map(x=>({...x,content:String(x.content),category:String(x.category||"general")}));}catch{}}
   if(!mems.length&&memFile)mems=memFile.text.split("\n").filter(l=>l.startsWith("- ")).map(l=>({content:l.slice(2).trim(),category:"general"})).filter(x=>x.content);
+  mems=mems.filter(x=>x.expires==null||Number.isSafeInteger(x.expires)&&x.expires>now);
   if(mems.length){
     stmts.push(env.DB.prepare("DELETE FROM memories"));
     for(const x of mems)stmts.push(env.DB.prepare("INSERT OR IGNORE INTO memories(content,created_at,category) VALUES(?,?,?)").bind(x.content,now,x.category));
+    for(const x of mems)if(typeof x.source==="string")stmts.push(env.DB.prepare("INSERT OR IGNORE INTO fact_meta(id,source,slot,expires,confidence) SELECT id,?,?,?,? FROM memories WHERE content=?").bind(x.source,typeof x.slot==="string"?x.slot:null,x.expires??null,Number.isInteger(x.confidence)?x.confidence:null,x.content));
     result.memories=mems.length;
   }
   if(personasJson){

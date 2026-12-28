@@ -2,6 +2,8 @@
 
 # 🤖 ایجنت هوش مصنوعی تلگرام (Cloudflare Workers + D1)
 
+[راهنمای هسته، تنظیم مدل‌ها و اجرای کارهای چندمرحله‌ای](AGENT-CORE.md)
+
 یک ایجنت شخصی که روی **Cloudflare Workers** اجرا می‌شود، ۲۴ ساعته روشن است و هزینه‌ی سرور ندارد. از طریق تلگرام باهاش حرف می‌زنی و او:
 
 - 🧠 **یاد می‌گیرد:** چیزهای مهم را در حافظه‌ی بلندمدت ذخیره می‌کند
@@ -72,7 +74,7 @@
 
 مدل اصلی متن، **DeepSeek V4 Flash از KayaAI** است. کلید آن باید در Secret با نام `KAYA_API_KEY` باشد؛ آدرس و شناسه مدل با `KAYA_API_URL` و `KAYA_MODEL` تنظیم می‌شوند.
 
-Workers AI با Binding به نام `AI` و Groq با Secret به نام `GROQ_API_KEY` مسیرهای پشتیبان هستند. مدل ثابت Groq، `qwen/qwen3.8-27b`، متن و تصویر را از طریق endpoint رسمی `https://api.groq.com/openai/v1/chat/completions` می‌پذیرد. کلید Groq را می‌توان از صفحهٔ Models داشبورد امن به‌صورت رمزنگاری‌شده یا به‌عنوان Secret ورکر ثبت کرد؛ کلید قدیمی Gemini قابل استفاده برای Groq نیست. 
+Workers AI با Binding به نام `AI` و Groq با Secret به نام `GROQ_API_KEY` مسیرهای پشتیبان هستند. مدل ثابت Groq، `qwen/qwen3.8-27b`، متن و تصویر را از طریق endpoint رسمی `https://api.groq.com/openai/v1/chat/completions` می‌پذیرد. کلید Groq را می‌توان از صفحهٔ Models داشبورد امن به‌صورت رمزنگاری‌شده یا به‌عنوان Secret ورکر ثبت کرد؛ کلید قدیمی Gemini قابل استفاده برای Groq نیست.
 
 پشتیبان سوم (مسیر چهارم)، **Bynara / NaraRouter** با مدل ثابت `glm-5.3-flash-free` است. کلید API را در [NaraRouter](https://router.bynara.id/models) ایجاد کن و در صفحهٔ Models داشبورد امن، در کارت Bynara وارد و ذخیره کن یا به‌عنوان Secret ورکر با نام `BYNARA_API_KEY` ثبت کن. آدرس ثابت `https://router.bynara.id/v1/chat/completions` است. این مسیر فقط برای متن، پس از سه مسیر قبلی و در محدودهٔ زمان کل درخواست استفاده می‌شود؛ مدل رایگان ممکن است محدودیت یا تغییر دسترسی داشته باشد. فرمان `/model test` هر چهار مسیر را مستقل آزمایش می‌کند. کلیدها در بکاپ GitHub ذخیره نمی‌شوند.
 
@@ -256,7 +258,7 @@ database_name = "agent-db"
 database_id = "ID_FROM_CLOUDFLARE"
 
 [triggers]
-crons = ["0 2 * * *"]
+crons = ["* * * * *", "0 2 * * *"]
 ```
 
 سکرت‌ها را با CLI این‌طور بده:
