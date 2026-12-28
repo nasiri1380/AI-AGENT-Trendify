@@ -279,7 +279,7 @@ export default {
       if(!isImageMsg&&!isFileMsg){
         const report=agendaIntent(text);
         if(report){await send(env,chatId,await agendaReport(env,report,text));return new Response("OK");}
-        if(examQuestion(text)){const reply=await handlePlannerRequest(env,chatId,text);if(reply){await send(env,chatId,reply);return new Response("OK")}}
+        if(examScheduleIntent(text)||examQuestion(text)){const reply=await handlePlannerRequest(env,chatId,text);if(reply){await send(env,chatId,reply);return new Response("OK")}}
         const plannerKind=plannerRequestType(text);
         if(plannerKind&&plannerAnalysisNeeded(text,plannerKind)&&text.length<=6000){
           const jobId="planner-tg-"+(Number.isInteger(msg.message_id)?String(msg.message_id):crypto.randomUUID());
@@ -1540,6 +1540,8 @@ async function plannerAgentRun(env,chatId,text,kind,tz,{requestKey=null,previous
 
 async function handlePlannerRequest(env,chatId,text,{force=false,requestKey=null,modelTrace={},active=async()=>true}={}){
   if(!ownsJob(env,chatId))return force?"مدیر برنامه فقط برای مالک فعال است.":null;
+  const examIntent=examScheduleIntent(text);
+  if(examIntent)return handleExamSchedule(env,chatId,text,examIntent,active);
   if(examQuestion(text))return examCountdown(env,chatId,text);
   const normalized=normalizeReminderText(text),approve=normalized.match(/^(?:apply|تایید|تأیید|اجرا کن|reject|رد کن|رد)\s+([a-f0-9]{8})$/iu);
   if(approve)return plannerApproveOperations(env,chatId,approve[1],/^(?:reject|رد)/iu.test(normalized),active);
@@ -1921,14 +1923,18 @@ async function examCountdown(env,chatId,text){
   if(!examQuestion(text)||!ownsJob(env,chatId))return null;
   const tz=await plannerTimezone(env),now=Date.now(),today=plannerDateKey(now,tz);
   const event=await env.DB.prepare("SELECT start_at,title FROM planner_events WHERE status='scheduled' AND end_at>? AND (title LIKE '%امتحان%' OR title LIKE '%آزمون%') AND title NOT LIKE '%مطالعه%' AND title NOT LIKE '%مرور%' AND title NOT LIKE '%آمادگی%' ORDER BY start_at LIMIT 1").bind(now).first();
-  const project=await activeProject(env,chatId),scope=project?chatId+"/p/"+project:String(chatId);
-  const history=(await env.DB.prepare("SELECT role,content FROM messages WHERE chat_id=? AND role IN ('user','assistant') AND (content LIKE '%امتحان%' OR content LIKE '%آزمون%') ORDER BY id DESC LIMIT 12").bind(scope).all()).results;
-  const sources=history.map(r=>({label:r.role==="user"?"پیام خودت":"گفت‌وگوی اخیر",content:r.content}));
-  if(!project){
-    const last=jobJSON(await getSetting(env,"planner_last_turn:"+chatId),null);
-    if(last?.answer)sources.push({label:"تحلیل قبلی",content:last.answer});
-    const memory=(await env.DB.prepare("SELECT content FROM memories WHERE content LIKE '%امتحان%' OR content LIKE '%آزمون%' ORDER BY id DESC LIMIT 12").all()).results;
-    for(const m of memory)sources.push({label:"حافظه",content:m.content});
+  const schedule=await storedExams(env,chatId);
+  const sources=schedule.length?[{label:"برنامه ذخیره‌شده",entries:schedule}]:[];
+  if(!schedule.length){
+    const project=await activeProject(env,chatId),scope=project?chatId+"/p/"+project:String(chatId);
+    const history=(await env.DB.prepare("SELECT role,content FROM messages WHERE chat_id=? AND role IN ('user','assistant') AND (content LIKE '%امتحان%' OR content LIKE '%آزمون%') ORDER BY id DESC LIMIT 12").bind(scope).all()).results;
+    sources.push(...history.map(r=>({label:r.role==="user"?"پیام خودت":"گفت‌وگوی اخیر",content:r.content})));
+    if(!project){
+      const last=jobJSON(await getSetting(env,"planner_last_turn:"+chatId),null);
+      if(last?.answer)sources.push({label:"تحلیل قبلی",content:last.answer});
+      const memory=(await env.DB.prepare("SELECT content FROM memories WHERE content LIKE '%امتحان%' OR content LIKE '%آزمون%' ORDER BY id DESC LIMIT 12").all()).results;
+      for(const m of memory)sources.push({label:"حافظه",content:m.content});
+    }
   }
   const describe=(entry,label)=>{
     const day=plannerCalendarDay(entry.key),days=examDays(today,entry.key);
@@ -1937,7 +1943,7 @@ async function examCountdown(env,chatId,text){
   };
   const calendar=event?{key:plannerDateKey(event.start_at,tz),title:event.title}:null;
   for(const s of sources){
-    const found=examEntries(s.content).find(e=>e.key>today||e.key===today&&(e.minute==null||plannerLocalDateTime(today,e.minute,tz)>=now));
+    const found=(s.entries||examEntries(s.content)).find(e=>e.key>today||e.key===today&&(e.minute==null||plannerLocalDateTime(today,e.minute,tz)>=now));
     if(!found)continue;
     if(calendar&&calendar.key!==found.key)return describe(calendar,"تقویم")+"\n\n"+describe(found,s.label)+"\n\nتاریخ‌ها متفاوت‌اند. کدام برنامه ملاک است؟";
     return calendar?describe(calendar,"تقویم"):describe(found,s.label);
@@ -1952,6 +1958,75 @@ async function checkExamInterval(env,text){
   if(days<0)return text;
   return text.replace(/((?:اولین|نخستین) (?:امتحان|آزمون)[^.!؟\n|]{0,130}?)(?:[۰-۹٠-٩0-9]+ روز (?:دیگر|دیگه|مانده|مونده))/gu,
     (_,intro)=>intro+(days===0?"امروز":days===1?"فردا":examDigits(days)+" روز دیگر"));
+}
+
+// Owner's term schedule is separate from calendar events and recurring activities.
+function examScheduleIntent(text){
+  const q=normalizeReminderText(text).replace(/[؟?!.]+$/u,"").trim();
+  if(!/(?:امتحان|آزمون)/u.test(q)||q.length>6000)return "";
+  if(/^(?:لطفا )?(?:(?:برنامه|لیست|فهرست|جدول|زمان بندی|زمانبندی) )?(?:امتحان(?:ات|ی)?|آزمون)(?:م|ام|مو|امو|ها|هام|هامو| های من| ها| هام| هامو)?(?: (?:این ترم|ترم جاری|پایان ترم|ترم|منو|من|ام|م|رو|را|برام|برای من|لطفا|دانشگاه|کامل|همه))*(?: (?:بفرست|ارسال کن|بده|بگو|نشان بده|نشون بده|نمایش بده|بیار|چی بود|چیه|کیه))?$/u.test(q)&&/برنامه|لیست|فهرست|جدول|زمان ?بندی|امتحانات|هام|آزمون ها/u.test(q))return "list";
+  if(/(?:یادت باشه|یادت بمونه|به خاطر بسپار|به حافظه بسپار|ذخیره کن|در حافظه ثبت کن)/u.test(q)&&
+     !/نکن|نمی خوام|نمیخوام|نمی خواهم|فرضی|مثال|تقویم|یادآور|یاد آور|فراموش|نگه ندار|نسپار/u.test(q)&&
+     /(?:برنامه|فهرست|لیست|جدول) (?:امتحان|آزمون)|امتحان(?:ات|م|ی)|آزمون های من/u.test(q))return "save";
+  return "";
+}
+function parseExamSchedule(text){
+  const q=normalizeReminderText(text).replace(/：/gu,":");
+  const pattern=/(\d{4}[-/]\d{1,2}[-/]\d{1,2})[ ،,]*(?:ساعت *)?(\d{1,2}):(\d\d) *(?:تا|الی|[-–—]) *(\d{1,2}):(\d\d)(?!\d)/gu;
+  const result=[],titles=new Map();
+  let cursor=0;
+  for(const m of q.matchAll(pattern)){
+    if(result.length>=40)return [];
+    const key=plannerDateLiteral(m[1]),minute=+m[2]*60+ +m[3],end=+m[4]*60+ +m[5];
+    let label=q.slice(cursor,m.index).trim().replace(/[:،,؛ ]+$/u,"");
+    if(!cursor)label=label.split(/[:،؛]|یادت باشه|یادت بمونه|به خاطر بسپار|ذخیره کن/u).pop();
+    const title=label.replace(/^[•،,؛\s-]+|^\d+[.)-]\s*/gu,"").trim().replace(/\s*\/\s*/gu,"/");
+    if(!key||+m[3]>59||+m[5]>59||minute>=end||end>1440||!title||title.length>110||/[:|]|[0-9]{4}[-/]|برنامه امتحان/u.test(title)||redactRecall(title)!==title)return [];
+    const id=key+":"+minute+":"+end;
+    if(titles.has(title)&&titles.get(title)!==id)return [];
+    if(!titles.has(title))result.push({key,title,minute,end});
+    titles.set(title,id);
+    cursor=m.index+m[0].length;
+  }
+  if(!cursor||q.slice(cursor).replace(/یادت باشه|یادت بمونه|ذخیره کن|به خاطر بسپار|[،؛,!.؟\s]/gu,""))return [];
+  return sortExamSchedule(result);
+}
+function sortExamSchedule(rows){return rows.sort((a,b)=>a.key.localeCompare(b.key)||a.minute-b.minute)}
+function showExamSchedule(rows){
+  const clock=m=>examDigits(String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0"));
+  return "📚 برنامه امتحانات این ترم · "+examDigits(rows.length)+" امتحان\n\n"+rows.map(r=>{
+    const day=plannerCalendarDay(r.key);
+    return "• "+r.title+"\n"+day.weekday_fa+"، "+examDigits(day.jalali)+"\nساعت "+clock(r.minute)+" تا "+clock(r.end);
+  }).join("\n\n");
+}
+async function examStorageKey(env,chat){
+  return "exam_schedule:"+JSON.stringify([String(chat),await activeProject(env,chat)]);
+}
+async function storedExams(env,chat){
+  const k=await examStorageKey(env,chat);
+  const data=jobJSON(await getSetting(env,k),null);
+  if(Array.isArray(data?.rows))return data.rows;
+  if(await activeProject(env,chat))return [];
+  // Only recover explicit owner instructions, never an assistant's guessed dates.
+  const prior=await env.DB.prepare("SELECT prompt AS body,created_at FROM durable_jobs WHERE chat_id=? AND id LIKE 'planner-tg-%' AND (prompt LIKE '%امتحان%' OR prompt LIKE '%آزمون%') UNION ALL SELECT content,created_at FROM messages WHERE chat_id=? AND role='user' AND (content LIKE '%امتحان%' OR content LIKE '%آزمون%') ORDER BY created_at DESC LIMIT 20").bind(String(chat),String(chat)).all();
+  for(const r of prior.results){
+    if(examScheduleIntent(r.body)!=="save")continue;
+    return parseExamSchedule(r.body);
+  }
+  return [];
+}
+async function handleExamSchedule(env,chat,text,intent,active){
+  const rows=await storedExams(env,chat);
+  if(intent==="list")return rows.length?showExamSchedule(rows):"برنامه امتحان‌ها را در حافظه پیدا نکردم. نام درس، تاریخ و ساعت هر امتحان را با عبارت «یادت باشه» بفرست.";
+  const incoming=parseExamSchedule(text);
+  if(!incoming.length)return "برنامه ذخیره نشد. هر درس را مثل «ریاضی: ۱۴۰۵/۱۱/۰۶ ۰۸:۰۰-۱۰:۰۰» بنویس. تاریخ و ساعت پایان را هم بررسی کن.";
+  const merged=new Map(rows.map(r=>[r.title,r]));
+  for(const r of incoming)merged.set(r.title,r);
+  const next=sortExamSchedule([...merged.values()]);
+  if(next.length>40)return "برنامه ذخیره نشد. حداکثر ۴۰ امتحان در یک برنامه جا می‌گیرد.";
+  if(!await active())return "درخواست دیگر فعال نیست.";
+  await setSetting(env,await examStorageKey(env,chat),JSON.stringify({rows:next}));
+  return "✅ برنامه امتحان‌ها در حافظه ذخیره شد. تقویم تغییر نکرد.\n\n"+showExamSchedule(next);
 }
 
 async function runTool(env,t,chatId,context="chat"){

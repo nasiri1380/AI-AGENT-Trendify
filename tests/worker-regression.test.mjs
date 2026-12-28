@@ -1383,3 +1383,42 @@ test("xKiro blocks redirects and never echoes secrets or private errors",async()
     assert.equal(probe.ok,false);assert.doesNotMatch(probe.text,/synthetic-xkiro/);assert.match(probe.text,new RegExp(String(status)));
   }
 });
+
+test("exam term schedule bypasses daily routing for all three Telegram requests and persists edits",async()=>{
+ const t=makeEnv();await t.context.ensureSchema(t.env);t.env.WEBHOOK_SECRET="synthetic-secret";
+ t.tick(8*86400000);
+ let id=2000;
+ const ask=async text=>{
+   const payload={update_id:++id,message:{message_id:id,chat:{id:123},from:{id:123},text}};
+   const req=new Request("https://worker.example/",{method:"POST",headers:{"content-type":"application/json","x-telegram-bot-api-secret-token":"synthetic-secret"},body:JSON.stringify(payload)});
+   const work=[];t.calls.length=0;await t.context.__worker.fetch(req,t.env,{waitUntil(p){work.push(p)}});await Promise.all(work);
+   const replies=t.calls.filter(x=>x.text);assert.equal(replies.length,1);return replies[0].text;
+ };
+ const questions=["برنامه امتحانی منو بفرست","برنامه امتحانات این ترم منو بفرست","برنامه امتحانات من رو بفرست"];
+ assert.match(await ask(questions[0]),/حافظه پیدا نکردم/);
+ const header="برنامه امتحانات من به شرح زیر می باشد ، یادت باشه : ";
+ const input=header+"درس ب: ۱۴۰۵/۱۱/۱۱ ۲۰:۰۰-۲۱:۰۰    درس الف: ۱۴۰۵/۱۱/۰۶ ۲۰:۰۰-۲۱:۰۰   درس ج: ۱۴۰۵/۱۱/۱۱ ۰۸:۰۰-۱۰:۰۰   درس د: ۱۴۰۵/۱۱/۱۲ ۱۳:۰۰-۱۵:۰۰    درس ه: ۱۴۰۵/۱۱/۱۴ ۱۳:۰۰-۱۵:۰۰   درس و/ بخش دوم: ۱۴۰۵/۱۱/۱۵ ۱۳:۰۰-۱۵:۰۰";
+ assert.match(await ask(input),/حافظه ذخیره شد/);
+ assert.match(await ask(input),/۶ امتحان/);
+ for(const q of questions){
+   const out=await ask(q);assert.match(out,/درس الف[\s\S]+درس ج[\s\S]+درس ب/);
+   assert.equal(out.match(/ساعت /g).length,6);assert.doesNotMatch(out,/ثابت هفتگی|شناسه|برنامه از|\|/);
+ }
+ assert.match(await ask(header+"درس ه: ۱۴۰۵/۱۱/۱۴ ۱۸:۰۰-۱۷:۰۰"),/ذخیره نشد/);
+ assert.match(await ask(questions[0]),/درس ه\n.*\nساعت ۱۳:۰۰ تا ۱۵:۰۰/);
+ assert.match(await ask(header+"درس ه: ۱۴۰۵/۱۱/۱۴ ۱۵:۰۰-۱۷:۰۰"),/۶ امتحان/);
+ assert.match(await ask(questions[2]),/درس ه\n.*\nساعت ۱۵:۰۰ تا ۱۷:۰۰/);
+ assert.match(await ask("تا اولین امتحان چند روز مونده؟"),/۲۹ روز.*\nدرس الف/);
+ for(const name of ["planner_events","durable_jobs"])assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM "+name).get().n,0);
+ await t.context.setSetting(t.env,"project:123","different");
+ assert.match(await ask(questions[1]),/حافظه پیدا نکردم/);
+ for(const q of ["برنامه امروز منو بفرست","برنامه مطالعه امتحانات رو تنظیم کن","برنامه امتحانات من رو ذخیره نکن","برنامه امتحانات من رو در تقویم ثبت کن","برنامه امتحانات من رو PDF کن"])assert.equal(t.context.examScheduleIntent(q),"");
+});
+test("read explicit legacy exam request from owner job without using AI-generated timings",async()=>{
+ const t=makeEnv();await t.context.ensureSchema(t.env);
+ const msg="برنامه امتحانات یادت باشه:\nدرس نمونه: ۱۴۰۵/۱۱/۱۴ ۱۳:۰۰ تا ۱۵:۰۰";
+ await t.context.createDurableJob(t.env,"123",msg,{kind:"chat",id:"planner-tg-773"});
+ await t.context.saveMessage(t.env,"123","assistant",msg.replace("۱۳:۰۰","۰۸:۰۰"));
+ assert.match(await t.context.handlePlannerRequest(t.env,"123","برنامه امتحانات این ترم منو بفرست"),/۱۳:۰۰ تا ۱۵:۰۰/);
+ assert.equal(await t.context.handlePlannerRequest(t.env,"999","برنامه امتحانی منو بفرست"),null);
+});

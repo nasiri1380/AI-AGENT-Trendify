@@ -765,6 +765,8 @@ async function plannerAgentRun(env,chatId,text,kind,tz,{requestKey=null,previous
 
 async function handlePlannerRequest(env,chatId,text,{force=false,requestKey=null,modelTrace={},active=async()=>true}={}){
   if(!ownsJob(env,chatId))return force?"مدیر برنامه فقط برای مالک فعال است.":null;
+  const examIntent=examScheduleIntent(text);
+  if(examIntent)return handleExamSchedule(env,chatId,text,examIntent,active);
   if(examQuestion(text))return examCountdown(env,chatId,text);
   const normalized=normalizeReminderText(text),approve=normalized.match(/^(?:apply|تایید|تأیید|اجرا کن|reject|رد کن|رد)\s+([a-f0-9]{8})$/iu);
   if(approve)return plannerApproveOperations(env,chatId,approve[1],/^(?:reject|رد)/iu.test(normalized),active);
@@ -1146,14 +1148,18 @@ async function examCountdown(env,chatId,text){
   if(!examQuestion(text)||!ownsJob(env,chatId))return null;
   const tz=await plannerTimezone(env),now=Date.now(),today=plannerDateKey(now,tz);
   const event=await env.DB.prepare("SELECT start_at,title FROM planner_events WHERE status='scheduled' AND end_at>? AND (title LIKE '%امتحان%' OR title LIKE '%آزمون%') AND title NOT LIKE '%مطالعه%' AND title NOT LIKE '%مرور%' AND title NOT LIKE '%آمادگی%' ORDER BY start_at LIMIT 1").bind(now).first();
-  const project=await activeProject(env,chatId),scope=project?chatId+"/p/"+project:String(chatId);
-  const history=(await env.DB.prepare("SELECT role,content FROM messages WHERE chat_id=? AND role IN ('user','assistant') AND (content LIKE '%امتحان%' OR content LIKE '%آزمون%') ORDER BY id DESC LIMIT 12").bind(scope).all()).results;
-  const sources=history.map(r=>({label:r.role==="user"?"پیام خودت":"گفت‌وگوی اخیر",content:r.content}));
-  if(!project){
-    const last=jobJSON(await getSetting(env,"planner_last_turn:"+chatId),null);
-    if(last?.answer)sources.push({label:"تحلیل قبلی",content:last.answer});
-    const memory=(await env.DB.prepare("SELECT content FROM memories WHERE content LIKE '%امتحان%' OR content LIKE '%آزمون%' ORDER BY id DESC LIMIT 12").all()).results;
-    for(const m of memory)sources.push({label:"حافظه",content:m.content});
+  const schedule=await storedExams(env,chatId);
+  const sources=schedule.length?[{label:"برنامه ذخیره‌شده",entries:schedule}]:[];
+  if(!schedule.length){
+    const project=await activeProject(env,chatId),scope=project?chatId+"/p/"+project:String(chatId);
+    const history=(await env.DB.prepare("SELECT role,content FROM messages WHERE chat_id=? AND role IN ('user','assistant') AND (content LIKE '%امتحان%' OR content LIKE '%آزمون%') ORDER BY id DESC LIMIT 12").bind(scope).all()).results;
+    sources.push(...history.map(r=>({label:r.role==="user"?"پیام خودت":"گفت‌وگوی اخیر",content:r.content})));
+    if(!project){
+      const last=jobJSON(await getSetting(env,"planner_last_turn:"+chatId),null);
+      if(last?.answer)sources.push({label:"تحلیل قبلی",content:last.answer});
+      const memory=(await env.DB.prepare("SELECT content FROM memories WHERE content LIKE '%امتحان%' OR content LIKE '%آزمون%' ORDER BY id DESC LIMIT 12").all()).results;
+      for(const m of memory)sources.push({label:"حافظه",content:m.content});
+    }
   }
   const describe=(entry,label)=>{
     const day=plannerCalendarDay(entry.key),days=examDays(today,entry.key);
@@ -1162,7 +1168,7 @@ async function examCountdown(env,chatId,text){
   };
   const calendar=event?{key:plannerDateKey(event.start_at,tz),title:event.title}:null;
   for(const s of sources){
-    const found=examEntries(s.content).find(e=>e.key>today||e.key===today&&(e.minute==null||plannerLocalDateTime(today,e.minute,tz)>=now));
+    const found=(s.entries||examEntries(s.content)).find(e=>e.key>today||e.key===today&&(e.minute==null||plannerLocalDateTime(today,e.minute,tz)>=now));
     if(!found)continue;
     if(calendar&&calendar.key!==found.key)return describe(calendar,"تقویم")+"\n\n"+describe(found,s.label)+"\n\nتاریخ‌ها متفاوت‌اند. کدام برنامه ملاک است؟";
     return calendar?describe(calendar,"تقویم"):describe(found,s.label);
