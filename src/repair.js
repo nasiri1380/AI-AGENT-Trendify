@@ -9,8 +9,8 @@ async function repairOrder(env,routes,now=Date.now()){
   try{
     const {results}=await env.DB.prepare("SELECT provider,model,ok,error_code,ts FROM provider_events WHERE ts>=? ORDER BY ts DESC,id DESC LIMIT 80").bind(now-300000).all();
     const failing=r=>{
-      const recent=results.filter(e=>e.provider===r.event&&e.model===r.model).slice(0,3);
-      return recent.length===3&&recent.every(e=>!e.ok&&/^(timeout|network|HTTP (429|5\d\d))$/.test(e.error_code))&&recent[0].ts>now-120000;
+      const recent=results.filter(e=>e.provider===r.event&&e.model===r.model).slice(0,5);
+      return recent.length>=3&&recent.slice(0,3).every(e=>!e.ok&&/^(timeout|network|HTTP (429|5\d\d))$/.test(e.error_code))&&recent[0].ts>now-(recent.length===5&&recent.every(e=>!e.ok)?240000:120000);
     };
     const next=[...routes].sort((a,b)=>Number(failing(a))-Number(failing(b)));
     if(routes.find(r=>r.ready)!==next.find(r=>r.ready))await repairCount(env,"model","rerouted");

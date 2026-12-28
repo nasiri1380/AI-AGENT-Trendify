@@ -162,3 +162,76 @@ test("watch avoids duplicate notifications for unchanged sources",async()=>{
  await c.assistantRoute(env,"123",{},"/watch off");
  assert.equal(sql.prepare("select count(*) n from proactive_outbox where kind='watch'").get().n,0);
 });
+
+test("PDF upload preserves caption and document MIME",async()=>{
+ const {env,context:c}=makeEnv();let file;
+ c.fetch=async(u,o)=>{
+   if(String(u).includes("api.telegram.org")){file=o.body;return Response.json({ok:true})}
+   return new Response("%PDF-1.6"+" ".repeat(120)+"%%EOF")
+ };
+ await c.deliverPublicPdf(env,[{url:"https://manual.example/manual.pdf",title:"manual"}],"manual");
+ assert.equal(file.get("document").type,"application/pdf");
+ assert.match(file.get("caption"),/manual/);
+});
+test("PDF extraction accepts only real headers and handles conversion failures",async()=>{
+ const {env,context:c}=makeEnv();let n=0;
+ env.AI={toMarkdown:async({blob})=>{n++;assert.equal(blob.type,"application/pdf");return {format:"markdown",data:"درس"}}};
+ const b=new TextEncoder().encode("%PDF-1.7");
+ assert.ok((await c.extractText("x.pdf","",b.slice(1),env)).error);
+ assert.equal((await c.extractText("x.pdf","",b,env)).text,"درس");
+ assert.equal(n,1);env.AI.toMarkdown=async()=>({format:"error",data:"internal"});
+ assert.ok((await c.extractText("x.pdf","",b,env)).error);
+});
+test("fresh task occurs once in model input, resumable next turn",async()=>{
+ const {env,context:c}=makeEnv();await c.ensureSchema(env);
+ const q="برایم یک داستان کوتاه بنویس";let inputs=[];
+ c.callAI=async(e,m)=>{inputs.push(JSON.stringify(m));return "یک داستان کوتاه"};
+ await c.agentTurnInner(env,"123",q,false,null,null);
+ assert.equal(inputs[0].split(q).length,2);
+ assert.equal(JSON.parse(await c.getSetting(env,"current_task")).text,q);
+});
+test("packing does not reinsert duplicate excerpts or stale photos",()=>{
+ const {context:c}=makeEnv(),a={role:"user",content:"test phrase"};
+ assert.equal(c.packContext([a,{role:"user",content:[{type:"image_url"}]},a],"auto").length,1);
+});
+test("graph restore rejects another owner or malformed edges",()=>{
+ const {env,context:c}=makeEnv();const row={key:'graph:["123",""]',value:'[["a","b","c"]]'};
+ assert.ok(c.validGraphBackup(env,row));assert.ok(!c.validGraphBackup(env,{...row,key:'graph:["456",""]'}));
+ assert.ok(!c.validGraphBackup(env,{...row,value:'[{}]'}));
+});
+test("currency and scale must match the cited price",()=>{
+ const {context:c}=makeEnv();
+ assert.equal(c.priceSupported("۱۲ میلیون تومان","۱۲ میلیون ریال"),false);
+ assert.equal(c.priceSupported("۱۲ میلیون تومان","۱۲ هزار تومان"),false);
+ assert.equal(c.priceSupported("۱۲ میلیون تومان","12 میلیون تومان"),true);
+});
+test("daily risk flags near deadlines even with a booked session",()=>{
+ const {context:c}=makeEnv(),g={next_at:12,deadline_at:15,weekly_minutes:90,done_minutes:30};
+ assert.equal(c.goalRisk(g,10).rank,2);assert.equal(c.goalRisk(g,16).rank,3);
+ assert.equal(c.goalRisk({...g,done_minutes:90},10).rank,0);
+});
+test("repair cannot chain through inserted text or overlap",()=>{
+ const {context:c}=makeEnv();
+ assert.throws(()=>c.checkedPatch("abcd",[{find:"abc",replace:"xx"},{find:"xx",replace:"test"}]));
+ assert.throws(()=>c.checkedPatch("abcd",[{find:"abc",replace:"xx"},{find:"cd",replace:"test"}]));
+});
+test("MCP rejects foreign chats, private destinations and unknown tools before transport",async()=>{
+ const {env,context:c}=makeEnv();let n=0;c.fetch=async()=>{n++;throw Error()};
+ env.MCP_URL="https://127.0.0.1/api";env.MCP_READ_TOOLS="lookup";
+ await c.mcpRead(env,"123","lookup");env.MCP_URL="https://example.org/api";
+ await c.mcpRead(env,"456","lookup");await c.mcpRead(env,"123","write");
+ assert.equal(n,0);
+});
+test("MCP negotiates session and only invokes approved read tools",async()=>{
+ const {env,context:c}=makeEnv();env.MCP_URL="https://example.org/mcp";env.MCP_READ_TOOLS="lookup,write";let calls=[];
+ c.fetch=async(u,o)=>{
+   const {method,id,params}=JSON.parse(o.body);calls.push(method);
+   if(id!==1)assert.equal(o.headers["Mcp-Session-Id"],"sid");
+   if(!id)return new Response(null,{status:202});
+   const result=id===1?{protocolVersion:params.protocolVersion,capabilities:{tools:{}}}:id===2?{tools:[{name:"lookup",annotations:{readOnlyHint:true}},{name:"write"}]}:{content:[{type:"text",text:"result"}]};
+   return Response.json({jsonrpc:"2.0",id,result},{headers:{"Mcp-Session-Id":"sid"}});
+ };
+ assert.match(await c.mcpRead(env,"123","lookup {}"),/result/);
+ await c.mcpRead(env,"123","write");
+ assert.equal(calls.filter(x=>x==="tools/call").length,1);
+});

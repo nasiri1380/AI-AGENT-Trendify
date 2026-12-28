@@ -87,3 +87,15 @@ The baseline passed 175 local tests. Three mixed prompts previously routed to ca
 - [x] Retain existing model-independent history and calendar, direct tools and legacy task queue.
 - [ ] Live owner conversation with a real Telegram update and an approved reminder. Automated tests use isolated SQLite, synthetic Telegram responses and stub providers. No user reminders are created by the release.
 - [ ] Validate optional endpoints against operator credentials and real billing before enabling them. Model compliance, retrieved facts and external delivery cannot be guaranteed by schema validation.
+
+## Integrated upgrade from Worker 127
+
+The V128–V143 roadmap is bundled into one release. Cloudflare numbers versions independently. No schema migration is required. Roll back by redeploying the previous Worker version. This does not undo user data changes or external deliveries.
+
+- New requests use the current task field only on continuation. Graph results prioritize exact terms, remove duplicates and expand one additional hop. Restoring relations checks the owner and edge structure.
+- Deep queries outside economy mode read up to four distinct hosts. Scoped browsing ranks related links. Numeric claims must cite the numbers in the quote. Shopping checks supported currency and scale patterns, and requests a second review even with one source. This cannot guarantee current availability or factual accuracy.
+- Telegram PDF delivery sets the correct MIME and caption. Text extraction uses the Workers AI binding with a 15 second wait and the existing file size cap. Encrypted or scanned PDFs may need page images. Generated images are checked for recognized signatures and size.
+- Repeated route failures extend the cooling preference. The reviewer prefers a different available route, respecting configured model restrictions. A single configured model may review itself. Proposed source edits must be disjoint, bounded and based on the original. Existing approval and pull request controls remain.
+- The personal panel links to goals, stats and tools. Existing opt-in morning summaries include upcoming deadlines within three days and overdue active goals. No schedule is enabled automatically.
+- Optional MCP supports one trusted HTTPS Streamable HTTP endpoint with JSON responses, protocol 2025-06-18. Set MCP_URL, MCP_READ_TOOLS (comma-separated names) and optionally MCP_TOKEN as a secret. Only allow independently verified, read-only tools. Server annotations alone cannot guarantee behavior. The owner can list tools with /mcp or send /mcp lookup {"query":"example"}. Only explicit arguments are transmitted. No automatic retries, SSE, pagination or delegated writes. Results are returned to the owner without entering the model prompt.
+- Run node build.mjs, node --check ai.js and node --test tests/*.mjs. All 218 tests use isolated or mocked dependencies. Production Telegram, billing, MCP and document conversion require separate live verification.

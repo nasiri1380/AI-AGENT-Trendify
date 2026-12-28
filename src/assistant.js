@@ -24,18 +24,27 @@ async function imageStudio(env,chat,msg,prompt,edit){
     const body=new Response(form);
     try{await reserveCost(env,"images")}catch(e){return send(env,chat,e.message)}
     const out=await env.AI.run("@cf/black-forest-labs/flux-2-klein-9b",{multipart:{body:body.body,contentType:body.headers.get("content-type")}});
-    const bytes=fromB64(out.image),png=bytes[0]===137;
-    if(!png&&bytes[0]!==255&&bytes[0]!==82)throw Error();
+    const bytes=fromB64(out.image),png=[137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v);
+    const jpeg=bytes[0]===255&&bytes[1]===216&&bytes[2]===255,webp=String.fromCharCode(...bytes.slice(0,4),...bytes.slice(8,12))==="RIFFWEBP";
+    if(bytes.length>12000000||!png&&!jpeg&&!webp)throw Error();
     const ext=png?"png":bytes[0]===82?"webp":"jpeg";
     if(!await sendBinaryDocument(env,chat,"Trendify."+ext,bytes,"image/"+ext,"برای تغییر بیشتر روی فایل ریپلای کن و /edit بنویس."))throw Error();
   }catch{await send(env,chat,"ساخت یا ارسال تصویر کامل نشد. دسترسی مدل، سهمیه Workers AI و اندازه عکس را بررسی کن.")}
 }
 async function graphContext(env,scope,q){
-  const edges=jobJSON(await getSetting(env,"graph:"+scope),[])||[];
-  const terms=webTerms(q);
-  const first=edges.filter(e=>terms.some(t=>webNorm(e.join(" ")).includes(t)));
-  const nodes=new Set(first.flatMap(e=>[e[0],e[2]]));
-  return [...first,...edges.filter(e=>!first.includes(e)&&(nodes.has(e[0])||nodes.has(e[2])))].slice(0,10);
+  const raw=jobJSON(await getSetting(env,"graph:"+scope),[]);
+  const terms=new Set(webTerms(q)),seen=new Set(),nodes=new Set(),direct=[],rest=[];
+  for(const edge of Array.isArray(raw)?raw.slice(0,100):[]){
+    if(!Array.isArray(edge)||edge.length!==3||edge.some(x=>typeof x!=="string"||!x.trim()||x.length>90||redactRecall(x)!==x))continue;
+    const k=edge.map(webNorm),id=JSON.stringify(k);
+    if(seen.has(id))continue;
+    seen.add(id);
+    const score=webTerms(edge.join(" ")).filter(t=>terms.has(t)).length;
+    if(score){direct.push({edge,score});nodes.add(k[0]);nodes.add(k[2])}
+    else rest.push({edge,k});
+  }
+  return direct.sort((a,b)=>b.score-a.score).map(x=>x.edge)
+    .concat(rest.filter(x=>nodes.has(x.k[0])||nodes.has(x.k[2])).map(x=>x.edge)).slice(0,10);
 }
 async function followUpTick(env,day,now){
   const jobs=(await env.DB.prepare("SELECT status,count(*) n FROM durable_jobs WHERE status IN ('failed','paused') AND updated_at<? GROUP BY status").bind(now-86400000).all()).results;

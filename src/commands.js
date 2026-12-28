@@ -42,6 +42,7 @@ async function handleCommand(env, chatId, text, msgId) {
 
   switch (cmd.split("@")[0]) {
     case "/versions":return factHistory(env,chatId,arg);
+    case "/mcp":if(ownsJob(env,chatId))return send(env,chatId,await mcpRead(env,chatId,arg));return;
     case "/brain":if(arg==="tools")return send(env,chatId,capabilitySummary(env,await activeProject(env,chatId)));return arg==="stats"?brainStats(env,chatId):brainPanel(env,chatId);
     case "/flow":return flowCommand(env,chatId,arg);
     case "/free":{

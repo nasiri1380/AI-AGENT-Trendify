@@ -137,7 +137,7 @@ async function restoreFromGitHub(env) {
   const result = { skills: 0, memories: 0, persona: false, personaProfiles: 0, agentMemories: 0, automations: 0, models: 0 };
   const snapshot=await openBackup(env);
   const read=(env,path)=>snapshot?(Object.hasOwn(snapshot,path)?{text:snapshot[path]}:null):ghRead(env,path);
-  for(const row of JSON.parse(snapshot?.["relations.json"]||"[]"))if(row.key?.startsWith("graph:")&&typeof row.value==="string")stmts.push(env.DB.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)").bind(row.key,row.value));
+  for(const row of JSON.parse(snapshot?.["relations.json"]||"[]"))if(validGraphBackup(env,row))stmts.push(env.DB.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)").bind(row.key,row.value));
   for(const row of JSON.parse(snapshot?.["recipes.json"]||"[]")){
     if(/^[a-f0-9]{8}$/.test(row.id)&&validRecipe(jobJSON(row.data,null)))stmts.push(env.DB.prepare("INSERT OR IGNORE INTO repair_recipes(id,title,data,created,enabled) VALUES(?,?,?,?,0)").bind(row.id,row.title,row.data,row.created));
   }
@@ -249,4 +249,12 @@ async function restoreFromGitHub(env) {
   }
   if(stmts.length)await env.DB.batch(stmts);
   return result;
+}
+
+function validGraphBackup(env,row){
+  if(typeof row?.key!=="string"||!row.key.startsWith("graph:")||typeof row.value!=="string")return false;
+  const scope=jobJSON(row.key.slice(6),null),edges=jobJSON(row.value,null);
+  return Array.isArray(scope)&&scope.length===2&&ownsJob(env,scope[0])&&typeof scope[1]==="string"&&
+    Array.isArray(edges)&&edges.length<=100&&edges.every(e=>Array.isArray(e)&&e.length===3&&
+      e.every(x=>typeof x==="string"&&x.trim()&&x.length<=90&&redactRecall(x)===x));
 }

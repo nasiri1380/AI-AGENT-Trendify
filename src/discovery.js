@@ -45,7 +45,7 @@ async function deliverPublicPdf(env,rows,q){
       if(n>12000000||n<40)continue;
       const pdf=new Blob(parts),decode=async b=>new TextDecoder().decode(await b.arrayBuffer());
       if(!(await decode(pdf.slice(0,5))).startsWith("%PDF-")||!(await decode(pdf.slice(-1024))).includes("%%EOF"))continue;
-      const sent=await sendBinaryDocument(env,env.OWNER_ID,"document.pdf",pdf,"فایل پیشنهادی · "+row.title+"\n"+url.slice(0,680));
+      const sent=await sendBinaryDocument(env,env.OWNER_ID,"document.pdf",pdf,"application/pdf","فایل پیشنهادی · "+row.title+"\n"+url.slice(0,680));
       return sent?"فایل پیشنهادی ارسال شد. تطابق کامل محتوا را بررسی کن.":"تلگرام فایل را نپذیرفت.";
     }catch{}
   }

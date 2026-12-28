@@ -216,8 +216,8 @@ async function callAIInner(env, messages, opts = {}) {
     if(opts.shortChat&&order.some(r=>r.id==="qwen"&&r.ready))order.sort((a,b)=>Number(b.id==="qwen")-Number(a.id==="qwen"));
     order=await repairOrder(env,order);
   }
-  if(opts.reviewOf)order.sort((a,b)=>Number(a.id===opts.reviewOf)-Number(b.id===opts.reviewOf));
   order=configuredRoutes(env,opts.task_kind,order,routes,preferred,hasImage);
+  if(opts.reviewOf)order=order.slice().sort((a,b)=>Number(a.id===opts.reviewOf)-Number(b.id===opts.reviewOf));
   const failures=[],attempts=[];
   const withinBudget=()=>!opts.deadline_ms||Date.now()+500<opts.deadline_ms;
   const paused=r=>(r.id==="deepseek"&&Date.now()<kayaDeepSeekSkipUntil)||(r.id==="qwen"&&Date.now()<primarySkipUntil);

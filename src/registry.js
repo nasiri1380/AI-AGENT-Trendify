@@ -106,7 +106,7 @@ registerStep("read_file","pinned Telegram document",{find:"text?"},"private",asy
   if(!ref?.file_id||Date.now()-ref.ts>86400000)throw Error("invalid");
   const download=await telegramBytes(env,ref.file_id,MAX_FILE_BYTES,BIG_MSG);
   if(download.error)throw Error("unavailable");
-  const parsed=await extractText(ref.name,ref.mime||"",download.buf);
+  const parsed=await extractText(ref.name,ref.mime||"",download.buf,env);
   if(parsed.error||!parsed.text)throw Error("unverified");
   const offset=a.find?parsed.text.indexOf(a.find):0;
   if(offset<0)throw Error("unverified");

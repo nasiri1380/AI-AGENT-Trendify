@@ -1,5 +1,11 @@
 // Public research. Keep per-request inputs separate from chat history, credentials and tools.
 const webStop=new Set("از به در با رو را یک این اون آن که برای تا و یا من برام لطفا لطفاً کن بده بگو میخوام می خوام پیدا سایت وب صفحه داخل بگرد سرچ جستجو جست وجو لینک ارسال برام بیار بخون کنه کنین درباره میان اگر the is it a on an to at for of and from find search web page site please read".split(" "));
+function priceSupported(claim,quote){
+  const amounts=s=>Array.from(normalizeReminderText(s).replace(/[,٬]/g,"").matchAll(/(\d+(?:[.٫]\d+)?)\s*(میلیون|هزار|میلیارد)?\s*(تومان|تومن|ریال|دلار|یورو|USD|EUR|IRR|IRT|€|\$)/gi),
+    m=>[m[1],m[2],m[3].toLowerCase().replace("تومن","تومان")].join("|"));
+  const prices=amounts(quote);
+  return amounts(claim).every(x=>prices.includes(x));
+}
 function webNorm(v){
   return normalizeReminderText(String(v||"")).toLowerCase().replace(/[\u0640\u200b]/g,"").replace(/[^\p{L}\p{N}+#%]+/gu," ").trim();
 }
@@ -254,16 +260,25 @@ async function webCollect(env,request){
   const query=q.replace(/^(?:لطفا\s*)?(?:سرچ کن|جستجو کن|جست و جو کن|search)\s*[:：]?\s*/i,"").trim()||q;
   if(!urls.length){
     const {rows:hits,failures:issues}=await searchAcross(env,query);
-    const thin=hits.filter(x=>x.source==="گزیده جستجو"&&x.text.length<850).slice(0,2);
+    const deep=brainPolicy(q).deep&&(await limitsFor(env)).mode!=="eco";
+    const seen=new Set(),thin=[];
+    for(const hit of hits){
+      if(hit.source!=="گزیده جستجو"||!deep&&hit.text.length>=850)continue;
+      const host=new URL(hit.url).hostname.replace(/^www[.]/,"");
+      if(deep&&seen.has(host))continue;
+      seen.add(host);thin.push(hit);
+      if(thin.length===(deep?4:2))break;
+    }
     await Promise.all(thin.map(async r=>{
       const page=await capture(()=>webReadRow(env,r.url,q,false));
       if(page&&page.score>0&&page.text.length>r.text.length)Object.assign(r,page);
     }));
-    return {rows:hits,failures:issues};
+    return {rows:hits,failures:[...issues,...failures]};
   }
   const direct=(await Promise.all(urls.map(url=>capture(()=>webReadRow(env,url,q,true))))).filter(Boolean);
   if(!scoped)return {rows:direct,failures};
   const targets=direct.flatMap(r=>r.links.filter(l=>l.rank>0&&new URL(l.url).origin===new URL(r.url).origin&&!new URL(l.url).search));
+  targets.sort((a,b)=>b.rank-a.rank);
   const distinct=[...new Set(targets.map(x=>x.url))].filter(x=>!urls.includes(x)).slice(0,2);
   const related=(await Promise.all(distinct.map(url=>capture(()=>webReadRow(env,url,q,false))))).filter(Boolean);
   const indexed=await capture(()=>webSearchRows(env,{query,include_domains:urls.map(x=>new URL(x).hostname)}));
@@ -305,7 +320,8 @@ async function researchReply(env,request){
         const ref=Number(c?.source),record=evidence[ref-1],quote=String(c?.quote||"").trim(),claim=safeJobText(c?.text,600);
         if(!record||!Number.isInteger(ref)||!claim||quote.length<8||quote.length>180||/https?:\/\//i.test(claim)||!quote.trim()||!record.passage.replace(/\s+/g," ").includes(quote.replace(/\s+/g," ")))continue;
         const digits=v=>normalizeReminderText(v).replace(/[,٬]/g,"").match(/\d+(?:[.٫]\d+)?/g)||[];
-        if(digits(claim).some(x=>!digits(record.passage).includes(x)))continue;
+        if(digits(claim).some(x=>!digits(quote).includes(x)))continue;
+        if(kind==="shop"&&!priceSupported(claim,quote))continue;
         if(!claims.includes(claim+" ["+ref+"]"))claims.push(claim+" ["+ref+"]");
         used.add(ref);
       }
@@ -316,7 +332,7 @@ async function researchReply(env,request){
     }
     messages[0]={role:"system",content:sys+" Previous formatting or evidence failed. Copy exact supporting phrases."};
   }
-  if(claims.length&&rows.length>1){
+  if(claims.length&&(rows.length>1||kind==="shop")){
     const checked=await verifyEvidence(env,claims,evidence,request.question,options.deadline_ms,options.trace.used);
     if(checked){claims=checked;used.clear();for(const c of claims)used.add(Number(c.match(/\[(\d+)\]$/)[1]))}
     else failures.push("بازبینی دوم تکمیل نشد.");

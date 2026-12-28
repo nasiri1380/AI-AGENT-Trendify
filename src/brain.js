@@ -90,8 +90,15 @@ async function worldSnapshot(env,chat,project,request){
   return {asOf:plannerIsoWithOffset(now,tz),today,agenda,exams:exams.filter(x=>x.key>=today).slice(0,12),
     goals,reminders:reminders.results,work:jobs.results};
 }
+function goalRisk(g,now=Date.now()){
+  const remaining=Math.max(0,g.weekly_minutes-g.done_minutes);
+  if(g.deadline_at&&g.deadline_at<=now)return {rank:3,text:"مهلت گذشته · وضعیت هدف را بررسی کن"};
+  if(!remaining)return {rank:0,text:"سهم هفتگی تکمیل شد"};
+  const urgent=g.deadline_at&&g.deadline_at<=now+3*86400000;
+  return {rank:urgent?2:!g.next_at?1:0,text:(urgent?"مهلت نزدیک · ":"")+remaining+" دقیقه باقی مانده"};
+}
 function goalLines(rows,tz){
-  return rows.map(g=>"• "+g.title+"\n"+g.done_minutes+" از "+g.weekly_minutes+" دقیقه در ۷ روز اخیر"+
+  return rows.map(g=>"• "+g.title+"\n"+g.done_minutes+" از "+g.weekly_minutes+" دقیقه در ۷ روز اخیر · "+goalRisk(g).text+
     (g.next_at?"\nجلسه بعد · "+plannerFormatDate(g.next_at,tz):"\nجلسه بعدی تنظیم نشده")+
     (g.deadline_at?"\nمهلت · "+plannerFormatDate(g.deadline_at,tz):"")).join("\n\n");
 }
@@ -106,7 +113,7 @@ async function brainPanel(env,chat){
   return send(env,chat,["نمای شخصی · ابرمغز",w.agenda,w.exams.length?showExamSchedule(w.exams):"",
     reminders?"یادآورهای پیش رو\n"+reminders:"",goals?"پیشرفت اهداف\n"+goals:"",
     jobs?"کارهای به‌روز شده در ۷ روز اخیر\n"+jobs:"","پیگیری /flow   ·   مصرف /budget   ·   سلامت /doctor"].filter(Boolean).join("\n\n"),
-    {inline_keyboard:[[nav("کارهای چندمرحله‌ای","flows"),nav("برنامه من","plan")],[nav("خانه","home")]]});
+    {inline_keyboard:[[nav("کارهای چندمرحله‌ای","flows"),nav("برنامه من","plan")],[nav("وضعیت اهداف","goalview"),nav("آمار عملکرد","brainstats")],[nav("ابزارها","braintools"),nav("خانه","home")]]});
 }
 registerStep("world","live owner agenda, exams, goals, pending work",{},"private",({env,chat,f})=>worldSnapshot(env,chat,f.project,f.request));
 registerStep("goals","active goals and rolling 7-day progress",{},"private",({env})=>goalProgress(env));

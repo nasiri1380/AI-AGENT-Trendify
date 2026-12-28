@@ -46,7 +46,7 @@ async function fetchTelegramFile(env, msg) {
   if(download.error)return download;
   const {buf}=download;
 
-  const r = await extractText(name, d.mime_type || "", buf);
+  const r = await extractText(name, d.mime_type || "", buf,env);
   if (r.error) return r;
   let text = String(r.text).trim();
   if (!text) return { error: `فایل «${name}» متنی برای خواندن نداشت.` };
@@ -58,10 +58,21 @@ async function fetchTelegramFile(env, msg) {
   return { name, text, total, file_id: d.file_id, mime: d.mime_type || "" };
 }
 
-async function extractText(name, mime, buf) {
+async function extractText(name, mime, buf, env) {
   const ext = (name.includes(".") ? name.split(".").pop() : "").toLowerCase();
   if (ext === "pdf" || mime === "application/pdf") {
-    return { error: "فعلاً PDF را نمی‌توانم بخوانم. متنش را کپی کن یا صفحه‌ها را اسکرین‌شات بفرست (با مدل بینا و AI_VISION=1)." };
+    if(buf.length>MAX_FILE_BYTES||new TextDecoder().decode(buf.slice(0,5))!=="%PDF-")return {error:"فایل PDF معتبر نیست."};
+    if(!env?.AI?.toMarkdown)return {error:"تبدیل PDF فعال نیست. متن یا تصویر صفحه را بفرست."};
+    let timer;
+    try{
+      const data=await Promise.race([
+        env.AI.toMarkdown({name:"document.pdf",blob:new Blob([buf],{type:"application/pdf"})}),
+        new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),15000)})
+      ]);
+      const item=Array.isArray(data)?data[0]:data;
+      if(item?.format!=="error"&&typeof item?.data==="string"&&item.data.trim())return {text:item.data};
+    }catch{}finally{clearTimeout(timer)}
+    return {error:"متن PDF استخراج نشد. اگر اسکن است، تصویر صفحه را بفرست."};
   }
   if (["docx", "pptx", "xlsx"].includes(ext)) {
     try { return { text: await extractOffice(ext, buf) }; }
@@ -263,7 +274,7 @@ async function loadLastFile(env,suffix="") {
   const download=await telegramBytes(env,ref.file_id,MAX_FILE_BYTES,BIG_MSG);
   if(download.error)return download;
   const {buf}=download;
-  const r = await extractText(ref.name, ref.mime || "", buf);
+  const r = await extractText(ref.name, ref.mime || "", buf,env);
   if (r.error) return r;
   return { name: ref.name, text: String(r.text), editable: !/\.(docx|pptx|xlsx)$/i.test(ref.name) };
 }

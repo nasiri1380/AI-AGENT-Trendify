@@ -81,6 +81,12 @@ async function panel(env,chatId,key="home",id="",mid){
       text=key==="research"?"تحقیق با منبع\nفقط موضوع عمومی بنویس. عبارت جستجو به سرویس وب ارسال می‌شود.":key==="team"?"تیم تخصصی\nپژوهشگر، توسعه‌دهنده و بازبین روی مسئله کار می‌کنند.":"کار طولانی\nمراحل کار ذخیره می‌شن و نتیجه همین‌جا میاد.";
       text+="\n\nروی همین پیام ریپلای کن و درخواستت رو بنویس.";
       rows=[[nav("کارهای من","jobs"),...back]];break;
+    case "goalview":
+      if(!ownsJob(env,chatId)||await activeProject(env,chatId))return;
+      text=goalLines(await goalProgress(env),await plannerTimezone(env))||"هدف فعالی نداری. عنوان، مهلت و دقیقه هفتگی را بنویس.";
+      rows=[[nav("بازگشت","brain")]];break;
+    case "brainstats":return brainStats(env,chatId);
+    case "braintools":return send(env,chatId,capabilitySummary(env,await activeProject(env,chatId)));
     case "brain":return brainPanel(env,chatId);
     case "flows":return flowCommand(env,chatId,id);
     case "jobs":{

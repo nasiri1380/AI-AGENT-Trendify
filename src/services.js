@@ -108,3 +108,41 @@ async function execHttp(env, service, prep, approved) {
   ).bind(Date.now(), service, prep.method, prep.url.slice(0, 300), status, approved ? 1 : 0).run();
   return `HTTP ${status}\n${text}`;
 }
+
+// Owner-operated MCP. No ambient credentials, model action or automatic retry.
+async function mcpRead(env,chat,arg){
+  if(!ownsJob(env,chat))return;
+  const url=webSafeURL(env.MCP_URL);
+  const allow=String(env.MCP_READ_TOOLS||"").split(",").map(s=>s.trim()).filter(Boolean);
+  if(!url||url.protocol!=="https:"||url.search||url.hash||!allow.length)return "اتصال MCP فعال نیست. نشانی و ابزارهای خواندنی مجاز را تنظیم کن.";
+  const name=arg.split(/\s/)[0],args=jobJSON(arg.slice(name.length).trim()||"{}",null);
+  if(arg.length>3000||!args||Array.isArray(args)||typeof args!=="object"||redactRecall(arg)!==arg||name&&!allow.includes(name))return "درخواست مجاز نیست. /mcp برای فهرست";
+  const version="2025-06-18",signal=AbortSignal.timeout(15000);
+  const headers={"Content-Type":"application/json","Accept":"application/json, text/event-stream"};
+  if(env.MCP_TOKEN)headers.Authorization="Bearer "+env.MCP_TOKEN;
+  async function rpc(method,params,id){
+    const res=await fetch(url.href,{method:"POST",headers:{...headers},redirect:"error",signal,body:JSON.stringify({jsonrpc:"2.0",method,params,id})});
+    if(!res.ok)throw Error("transport");
+    if(!id){await res.body?.cancel();return}
+    const data=JSON.parse(await readLimitedBody(res,128000));
+    if(data?.id!==id||data.jsonrpc!=="2.0"||data.error||!data.result)throw Error("response");
+    if(id===1){
+      if(data.result.protocolVersion!==version||!data.result.capabilities?.tools)throw Error("unsupported");
+      headers["MCP-Protocol-Version"]=version;
+      const session=res.headers.get("mcp-session-id");
+      if(session)headers["Mcp-Session-Id"]=session;
+    }
+    return data.result;
+  }
+  try{
+    await rpc("initialize",{protocolVersion:version,capabilities:{},clientInfo:{name:"Ghaem",version:"1.0"}},1);
+    await rpc("notifications/initialized",{});
+    const tools=(await rpc("tools/list",{},2)).tools.filter(t=>allow.includes(t.name)&&t.annotations?.readOnlyHint===true);
+    if(!name)return tools.map(t=>t.name).join("\n")||"ابزار خواندنی پیدا نشد.";
+    if(!tools.some(t=>t.name===name))return "ابزار خواندنی مجاز نیست.";
+    const r=await rpc("tools/call",{name,arguments:args},3);
+    if(r.isError)throw Error("tool");
+    const text=r.content.filter(x=>x.type==="text").map(x=>x.text).join("\n");
+    return "داده خارجی · "+name+"\n"+fitText(redactRecall(text),3200);
+  }catch{return "پاسخ معتبر MCP دریافت نشد."}
+}

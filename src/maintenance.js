@@ -1,6 +1,14 @@
 // Propose only scoped source changes. Build mirrors atomically on a separate branch.
 const repairModules=["agenda","exams","mobile","replies","navigation","retrieval","discovery","memory","routing","telegram","files","voice","workspace","jobs","agent","providers","assistant","planner","dashboard"];
 function checkedPatch(source,edits){
+  if(!Array.isArray(edits)||!edits.length||edits.length>12)throw Error("invalid patch");
+  const spans=[];
+  for(const e of edits){
+    if(typeof e?.find!=="string"||!e.find.trim()||typeof e.replace!=="string"||e.replace.length>16000)throw Error("invalid edit");
+    const start=source.indexOf(e.find),end=start+e.find.length;
+    if(start<0||source.lastIndexOf(e.find)!==start||spans.some(x=>start<x.end&&end>x.start))throw Error("ambiguous");
+    spans.push({start,end});
+  }
   let next=source;
   for(const {find,replace} of edits){
     if(!find||next.split(find).length!==2||typeof replace!=="string")throw Error("ambiguous");

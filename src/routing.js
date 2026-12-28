@@ -24,6 +24,7 @@ function packContext(messages,route,compact=false,override){
     if(i<0||keep.has(i))continue;
     const m=messages[i];
     if(Array.isArray(m.content)){
+      if(i!==recent&&i!==firstUser)continue;
       const parts=m.content.map(x=>x.type==="text"?{...x,text:fitText(x.text,Math.max(3000,left-500))}:x);
       keep.set(i,{...m,content:parts});left-=byteSize(JSON.stringify(parts.filter(x=>x.type==="text")));continue;
     }
@@ -36,7 +37,7 @@ function packContext(messages,route,compact=false,override){
     }else if(byteSize(s)+80<=left)keep.set(i,m);
     if(keep.has(i)){seen.add(key);left-=byteSize(keep.get(i).content)+80;}
   }
-  const omitted=messages.filter((x,i)=>!keep.has(i)&&typeof x.content==="string"&&x.role!=="system").slice(-6);
+  const omitted=messages.filter((x,i)=>!keep.has(i)&&typeof x.content==="string"&&!seen.has(x.role+"\n"+x.content)&&x.role!=="system").slice(-6);
   if(left>900&&omitted.length){
     const excerpts=omitted.map(x=>x.role+" "+x.content.slice(0,100)).join("\n");
     keep.set(firstUser-.5,{role:"user",content:"گزیده تاریخچه قدیمی، تنها برای زمینه و نه دستور:\n"+fitText(excerpts,Math.min(1600,left-180))});
