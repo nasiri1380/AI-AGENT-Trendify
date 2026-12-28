@@ -14,7 +14,7 @@ async function tg(env, method, body) {
 }
 
 async function send(env, chatId, text, markup, progress=null) {
-  const approval=markup?.inline_keyboard?.some(row=>row.some(x=>/^(ap|rj|flowok|flowstop):/.test(x.callback_data||"")));
+  const approval=markup?.inline_keyboard?.some(row=>row.some(x=>/^(ap|rj):/.test(x.callback_data||"")));
   const parts=phoneChunks(phoneLayout(text,approval));
   for(const [i,part] of parts.entries()){
     if(i<(progress?.next||0))continue;

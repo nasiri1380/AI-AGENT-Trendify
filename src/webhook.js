@@ -106,7 +106,7 @@ export default {
       if(!isImageMsg&&!isFileMsg&&!isVoiceMsg){
         const mode=replyMode(msg,env);
         if(["search","read"].includes(mode)&&!text.startsWith("/"))text="/"+mode+" "+text;
-        if((!mode||mode==="search"||mode==="read")&&(multiIntent(text)||webRequest(text))){
+        if((!mode||mode==="search"||mode==="read")&&webRequest(text)){
           if(claimedUpdateId!==null&&env.VAULT_KEY){
             await enqueueTurn(env,chatId,claimedUpdateId,text);
             await drainInbox(env,chatId).catch(()=>console.error("web deferred"));
@@ -228,7 +228,7 @@ export default {
           // Each cron tick can advance one fenced, checkpointed stage. Independent of reminder delivery.
           if(env.OWNER_ID){
             await ensureSchema(env);
-            const background=await Promise.allSettled([tickFlow(usageScope(env),String(env.OWNER_ID)),drainInbox(usageScope(env),String(env.OWNER_ID)),runDurableJob(usageScope(env),String(env.OWNER_ID)),deliverJobResult(env,String(env.OWNER_ID)),deliverProactive(env)]);
+            const background=await Promise.allSettled([drainInbox(usageScope(env),String(env.OWNER_ID)),runDurableJob(usageScope(env),String(env.OWNER_ID)),deliverJobResult(env,String(env.OWNER_ID)),deliverProactive(env)]);
             for(const job of background)if(job.status==="rejected")console.error("durable background job failed");
           }
           // Keep heavier jobs on their previous five-minute cadence, independently of delivery.

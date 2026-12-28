@@ -11,7 +11,6 @@ async function ensureColumn(env,table,column,definition){
 async function ensureSchema(env) {
   if (initializedSchemas.has(env.DB)) return;
   const q = (sql) => env.DB.prepare(sql);
-  await migrateFlows(env);
   await env.DB.batch([
     q("CREATE TABLE IF NOT EXISTS budget_daily(day TEXT,kind TEXT,spent INTEGER NOT NULL,calls INTEGER NOT NULL,reported INTEGER DEFAULT 0,PRIMARY KEY(day,kind))"),
     q("CREATE TABLE IF NOT EXISTS repair_counts(day TEXT,area TEXT,code TEXT,n INTEGER,last_at INTEGER,PRIMARY KEY(day,area,code))"),
@@ -78,7 +77,6 @@ async function ensureSchema(env) {
   for (const [name, type] of [["prompt_tokens", "INTEGER NOT NULL DEFAULT 0"], ["completion_tokens", "INTEGER NOT NULL DEFAULT 0"], ["total_tokens", "INTEGER NOT NULL DEFAULT 0"]]) {
     if (!haveUsage.has(name)) await ensureColumn(env,"usage_daily",name,type);
   }
-  await env.DB.prepare("CREATE TRIGGER IF NOT EXISTS clear_fact AFTER DELETE ON memories BEGIN DELETE FROM fact_meta WHERE id=OLD.id; END").run();
   await ensureReminderSchema(env);
   initializedSchemas.add(env.DB);
 }

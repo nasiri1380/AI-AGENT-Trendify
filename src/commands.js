@@ -41,7 +41,6 @@ async function handleCommand(env, chatId, text, msgId) {
   const arg = rest.join(" ").trim();
 
   switch (cmd.split("@")[0]) {
-    case "/flow":return flowCommand(env,chatId,arg);
     case "/free":{
       const tokens=normalizeReminderText(arg).split(/\s+/);
       const duration=/^\d+$/.test(tokens[0])?Number(tokens.shift()):60;

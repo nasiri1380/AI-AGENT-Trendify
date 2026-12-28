@@ -55,11 +55,7 @@ async function applyLearning(env, data, opts = {}) {
     }
   }
 
-  if (stmts.length && !opts.dryRun){
-    const results=await env.DB.batch(stmts);
-    for(let i=results.length-1;i>=0;i--)if(results[i].meta?.changes===0)summary.splice(i,1);
-    return {changes:summary.length,summary};
-  }
+  if (stmts.length && !opts.dryRun) await env.DB.batch(stmts);
   return { changes: stmts.length, summary };
 }
 

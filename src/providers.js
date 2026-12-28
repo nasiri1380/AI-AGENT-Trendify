@@ -32,14 +32,13 @@ async function loadModelRoutes(env){
     const enabled=row?.enabled!==0;
     const selected=await getSetting(env,"model_selected_"+route.id).catch(()=>null);
     const model=typeof selected==="string"&&selected.length<=200?selected:route.model;
-    let vision=route.vision,capabilities={};
+    let vision=route.vision;
     try{
       const catalog=JSON.parse(await getSetting(env,"model_catalog_"+route.id)||"null");
       const match=Array.isArray(catalog?.models)?catalog.models.find(x=>x.id===model):null;
-      if(match)capabilities={...match.capabilities,context:match.contextLength};
       if(typeof match?.vision==="boolean")vision=match.vision;
     }catch{}
-    return {...route,model,vision,capabilities:{...capabilities,vision},key,enabled,ready:enabled&&!!key,keySource:override?"vault":route.envKey?(route.id==="qwen"?"binding":"environment"):"missing"};
+    return {...route,model,vision,key,enabled,ready:enabled&&!!key,keySource:override?"vault":route.envKey?(route.id==="qwen"?"binding":"environment"):"missing"};
   }));
 }
 const MODEL_CATALOG_TTL_MS=6*60*60*1000;
@@ -53,9 +52,7 @@ function normalizeProviderModels(payload,defaultVisionIds=[]){
     seen.add(id);
     const modalities=[...(Array.isArray(item?.input_modalities)?item.input_modalities:[]),...(Array.isArray(item?.architecture?.input_modalities)?item.architecture.input_modalities:[]),...(Array.isArray(item?.modalities)?item.modalities:[])].map(x=>String(x).toLowerCase());
     const vision=typeof item?.vision==="boolean"?item.vision:typeof item?.capabilities?.vision==="boolean"?item.capabilities.vision:modalities.length?modalities.some(x=>x.includes("image")):defaultVisionIds.includes(id);
-    const capabilities={};
-    for(const k of ["tools","json","streaming","reasoning"])if(typeof item?.capabilities?.[k]==="boolean")capabilities[k]=item.capabilities[k];
-    models.push({id,...(Object.keys(capabilities).length?{capabilities}:{}),name:String(item?.name||item?.display_name||id).slice(0,200),vision,contextLength:Number(item?.context_window||item?.context_length||item?.max_input_tokens)||null});
+    models.push({id,name:String(item?.name||item?.display_name||id).slice(0,200),vision,contextLength:Number(item?.context_window||item?.context_length||item?.max_input_tokens)||null});
   }
   return models.sort((a,b)=>a.id.localeCompare(b.id)).slice(0,250);
 }
@@ -130,7 +127,6 @@ async function modelSnapshot(env){
 }
 async function rawModelRoute(env,route,messages,opts){
   const modelOpts={...opts,model:route.model};
-  if(route.custom)return callProvider({url:route.url,key:route.key,model:route.model,adapter:route.id,stream:route.capabilities.stream},messages,opts,1);
   if(route.id==="deepseek")return callProvider({url:env.KAYA_API_URL||KAYA_API_URL_DEFAULT,key:route.key,model:route.model},messages,opts,1);
   if(route.id==="qwen")return callWorkersAI(env,messages,modelOpts);
   if(route.id==="groq")return callGroq(route.key,messages,modelOpts);
@@ -196,7 +192,7 @@ async function recordProviderEvent(env,provider,model,ok,elapsedMs,result) {
 async function callAI(env, messages, opts = {}) {
   const started = Date.now();
   const trace = opts.trace || {};
-  delete trace.cost; delete trace.usage; delete trace.primary; delete trace.fallback; delete trace.provider; delete trace.route; delete trace.preferred; delete trace.used; delete trace.didFallback;
+  delete trace.usage; delete trace.primary; delete trace.fallback; delete trace.provider; delete trace.route; delete trace.preferred; delete trace.used; delete trace.didFallback;
   try {
     const deadline=Number(opts.deadline_ms)||started+Math.max(15000,Math.min(60000,(Number(opts.timeout_ms)||12000)*3));
     const result = await callAIInner(env, messages, { ...opts, trace, deadline_ms:deadline });
@@ -217,7 +213,6 @@ async function callAIInner(env, messages, opts = {}) {
     order=await repairOrder(env,order);
   }
   if(opts.reviewOf)order.sort((a,b)=>Number(a.id===opts.reviewOf)-Number(b.id===opts.reviewOf));
-  order=configuredRoutes(env,opts.task_kind,order,routes,preferred,hasImage);
   const failures=[],attempts=[];
   const withinBudget=()=>!opts.deadline_ms||Date.now()+500<opts.deadline_ms;
   const paused=r=>(r.id==="deepseek"&&Date.now()<kayaDeepSeekSkipUntil)||(r.id==="qwen"&&Date.now()<primarySkipUntil);
@@ -249,9 +244,6 @@ async function callAIInner(env, messages, opts = {}) {
     let packed=packContext(input,route.id,compact);
     if(route.id==="groq"&&!hasImage&&byteSize(JSON.stringify(packed))>18000){
       packed=packContext(input,route.id,true);
-    }
-    if(route.capabilities?.context&&estimateInput(packed)+(routeOpts.max_tokens||1500)>route.capabilities.context){
-      failures.push(route.short+": context limit");continue;
     }
     let result=await invokeModelRoute(env,route,packed,routeOpts);
     let resized=false;
@@ -385,10 +377,10 @@ async function callProvider(cfg, messages, opts, attempts) {
       try {
         res = await fetch(cfg.url, {
           method: "POST",
-          headers: cfg.adapter==="anthropic"?{"x-api-key":cfg.key,"anthropic-version":"2023-06-01","Content-Type":"application/json"}:{ Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json" },
-          body: JSON.stringify(cfg.adapter==="anthropic"?anthropicBody(body):cfg.stream?{...body,stream:true}:body),
+          headers: { Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
           signal: ctl.signal,
-          redirect:"manual"
+          ...(cfg.groq||cfg.bynara||cfg.xkiro ? {redirect:"manual"} : {})
         });
         if((cfg.groq||cfg.bynara||cfg.xkiro) && res.status>=300 && res.status<400){
           last="HTTP "+res.status+": "+(cfg.xkiro?"xKiro":cfg.bynara?"Bynara":"Groq")+" redirect refused";
@@ -399,7 +391,7 @@ async function callProvider(cfg, messages, opts, attempts) {
         clearTimeout(timer);
       }
       let data = null;
-      try { data = normalizedCompletion(text,cfg.adapter); } catch {}
+      try { data = JSON.parse(text); } catch {}
       recordModelTokens(opts,data?.usage);
       const message = data?.choices?.[0]?.message;
       const rawContent = message?.content;
@@ -408,11 +400,7 @@ async function callProvider(cfg, messages, opts, attempts) {
         : Array.isArray(rawContent)
           ? rawContent.map((part) => typeof part === "string" ? part : (part?.text || part?.content || "")).join("\n")
           : "";
-      if(res.ok&&message?.tool_calls?.length&&["tool_calls","tool_use","stop"].includes(data?.choices?.[0]?.finish_reason)){
-        const request=nativeRequest(message.tool_calls);
-        if(request)return request;
-      }
-      if (res.ok && !message?.tool_calls?.length && content.trim() && !["length","max_tokens","content_filter"].includes(data?.choices?.[0]?.finish_reason)) {recordModelTokens(opts,data?.usage);return content;}
+      if (res.ok && content.trim() && !["length","max_tokens"].includes(data?.choices?.[0]?.finish_reason)) {recordModelTokens(opts,data?.usage);return content;}
       if (res.ok && message?.tool_calls?.length) {
         last = "provider returned native tool_calls, but no compatible tool-call payload was supplied";
       } else if(res.ok && ["length","max_tokens"].includes(data?.choices?.[0]?.finish_reason)){
