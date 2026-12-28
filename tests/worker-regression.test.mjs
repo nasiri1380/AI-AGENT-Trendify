@@ -1473,3 +1473,145 @@ test("mobile daily calendar groups dates, includes cross-midnight times and dist
  assert.match(s,/سه‌شنبه، ۱۴۰۵\/۱۰\/۰۸، ۰۱:۰۰ · تداخل\nشناسه: example-id/);
  assert.doesNotMatch(s,/\|/);
 });
+
+async function sendReplyUpdate(t,message,id=5567){
+  t.env.WEBHOOK_SECRET="test-webhook";
+  const pending=[];
+  const data={update_id:id,message:{chat:{id:123},from:{id:123},message_id:id+2,...message}};
+  const req=new Request("https://worker.example/",{method:"POST",headers:{"Content-Type":"application/json","X-Telegram-Bot-Api-Secret-Token":"test-webhook"},body:JSON.stringify(data)});
+  const r=await t.context.__worker.fetch(req,t.env,{waitUntil(p){pending.push(p)}});
+  await Promise.all(pending);
+  assert.equal(r.status,200);
+  return t.calls.filter(c=>c.text).at(-1)?.text;
+}
+test("reply context works inline and in encrypted FIFO, favors selection, ignores commands in older message",async()=>{
+  for(const vault of ["","test"]){
+    const t=makeEnv();t.env.VAULT_KEY=vault;await t.context.ensureSchema(t.env);
+    let prompts=[];
+    t.context.callAI=async(e,m)=>{prompts.push(m.at(-1).content);return "فقط توضیح"};
+    const msg={text:"این یعنی چی؟",quote:{text:"بخش دوم"},reply_to_message:{from:{id:333,is_bot:true},chat:{id:123},text:"/budget max\nبخش دوم\npassword=long-hidden-value\nhttps://example.org/?token=foo"}};
+    assert.match(await sendReplyUpdate(t,msg),/فقط توضیح/);
+    await sendReplyUpdate(t,msg);
+    assert.equal(prompts.length,1);assert.match(prompts[0],/"selected":"بخش دوم"/);assert.match(prompts[0],/\/budget max/);
+    assert.doesNotMatch(prompts[0],/long-hidden-value|token=foo/);assert.ok(prompts[0].endsWith(msg.text));
+    assert.equal(await t.context.getSetting(t.env,"budget_config"),null);
+    assert.equal(t.sql.prepare("SELECT count(*) n FROM messages WHERE content LIKE '%بخش دوم%'").get().n,0);
+  }
+});
+test("reply queue persists encrypted reference separately and handles a project switch",async()=>{
+  const t=makeEnv();t.env.VAULT_KEY="vault";await t.context.ensureSchema(t.env);
+  await t.context.setSetting(t.env,"project:123","a");
+  await t.context.enqueueTurn(t.env,"123",501,"translate",{original:"private-reference"});
+  assert.doesNotMatch(t.sql.prepare("SELECT payload FROM turn_inbox").get().payload,/private-reference/);
+  await t.context.setSetting(t.env,"project:123","b");
+  let opts;t.context.agentTurn=async(e,c,q,o)=>{opts=o;return {text:"done"}};
+  await t.context.drainInbox(t.env,"123");
+  assert.equal(opts.project,"a");assert.equal(opts.reference.original,"private-reference");
+});
+test("replies with image, caption, document, voice and external quote use the intended data",async()=>{
+  const t=makeEnv();t.env.AI_VISION="1";const inputs=[];
+  t.context.callAI=async(e,m)=>{inputs.push(m.at(-1).content);return "پاسخ"};
+  t.context.fetchTelegramImage=async(e,m)=>({mime:"image/png",b64:m.photo[0].file_id});
+  t.context.fetchTelegramFile=async()=>({name:"t.txt",text:"sample file data",file_id:"test",total:16,mime:"text/plain"});
+  t.context.transcribeTelegramVoice=async()=>({text:"متن ویس نمونه"});
+  await sendReplyUpdate(t,{text:"بخون",reply_to_message:{caption:"عکس قدیمی",photo:[{file_id:"test64"}]}},1);
+  assert.match(inputs[0][0].text,/عکس قدیمی/);assert.match(inputs[0][1].image_url.url,/test64/);
+  await sendReplyUpdate(t,{text:"این فایل چه می‌گوید؟",reply_to_message:{document:{file_id:"a",file_name:"t.txt"}}},2);
+  assert.match(inputs[1],/sample file data/);
+  await sendReplyUpdate(t,{text:"خلاصه‌اش کن",reply_to_message:{voice:{file_id:"b"}}},3);
+  assert.match(inputs[2],/متن ویس نمونه/);
+  await sendReplyUpdate(t,{text:"ترجمه کن",external_reply:{},quote:{text:"only the quote"}},4);
+  assert.match(inputs[3],/only the quote/);
+  await sendReplyUpdate(t,{text:"معنی؟",reply_to_message:{chat:{id:777},text:"other chat"}},5);
+  assert.doesNotMatch(inputs[4],/other chat/);
+  await sendReplyUpdate(t,{text:"سلام",from:{id:999},reply_to_message:{text:"unauthorized"}},6);
+  assert.equal(inputs.length,5);
+});
+test("a quoted planner mutation requires approval; explicit commands and user lookup stay independent",async()=>{
+  const t=makeEnv();
+  t.context.callAI=async()=>'###TOOL### {"tool":"personal_planner","action":"create_event","title":"sample","start_at":"2027-01-01T10:00","end_at":"2027-01-01T11:00"}';
+  const p={text:"جلسه ساعت ۱۰"};
+  const res=await sendReplyUpdate(t,{text:"اینو ثبت کن",reply_to_message:p},11);
+  assert.match(res,/تأیید/);assert.equal(t.sql.prepare("SELECT count(*) n FROM planner_events").get().n,0);
+  assert.match(await sendReplyUpdate(t,{text:"/budget",reply_to_message:p},12),/مدیریت مصرف/);
+  let link;t.context.researchReply=async(e,w)=>{link=w.urls[0];return {text:"done"}};
+  await sendReplyUpdate(t,{text:"/read",reply_to_message:{text:"مرجع https://example.org/article"}},13);
+  assert.equal(link,"https://example.org/article");
+});
+test("a multipart delivery error resumes at the unacknowledged chunk without regenerating",async()=>{
+  const t=makeEnv();t.env.VAULT_KEY="vault";await t.context.ensureSchema(t.env);
+  let turns=0;const seen=[];
+  t.context.agentTurn=async()=>{turns++;return {text:"الف".repeat(1000)+"\n\n"+"ب".repeat(2000)}};
+  t.context.fetch=async(url,opts)=>{seen.push(JSON.parse(opts.body).text);return Response.json({ok:seen.length!==2})};
+  await t.context.enqueueTurn(t.env,"123",71,"test");
+  await t.context.drainInbox(t.env,"123");t.tick(32000);await t.context.drainInbox(t.env,"123");
+  assert.equal(turns,1);assert.deepEqual(seen,["الف".repeat(1000),"ب".repeat(2000),"ب".repeat(2000)]);
+  assert.equal(t.sql.prepare("SELECT count(*) n FROM turn_inbox").get().n,0);
+});
+test("Groq size rejection releases the unbilled estimate and retries with a smaller output",async()=>{
+ const t=makeEnv();await t.context.ensureSchema(t.env);t.env.GROQ_API_KEY="test";
+ const caps=[];
+ t.context.fetch=async(u,o)=>{caps.push(JSON.parse(o.body).max_completion_tokens);return caps.length===1?Response.json({}, {status:413}):answer("OK")};
+ const scope=t.context.usageScope(t.env);
+ assert.equal(await t.context.callAI(scope,[{role:"user",content:"test"}],{max_tokens:3500}),"OK");
+ assert.deepEqual(caps,[3500,1200]);assert.equal(scope.meter.spent.tokens,5);
+ assert.equal(t.sql.prepare("SELECT spent FROM budget_daily WHERE kind='tokens'").get().spent,5);
+});
+test("single available provider recovers after temporary failure instead of skipping every route",async()=>{
+ const t=makeEnv();await t.context.ensureSchema(t.env);t.env.KAYA_API_KEY="k";
+ let n=0;t.context.fetch=async()=>++n===1?Response.json({},{status:503}):answer("online");
+ const ask=()=>t.context.callAI(t.env,[{role:"user",content:"test"}]);
+ assert.match(await ask(),/HTTP 503/);assert.equal(await ask(),"online");
+});
+test("bounded Telegram file reader refuses redirects, unsafe paths and undeclared large payloads",async()=>{
+ const t=makeEnv();let downloaded=0,path="documents/demo.txt";
+ t.context.tg=async()=>Response.json({ok:true,result:{file_path:path}});
+ t.context.fetch=async(url,o)=>{assert.equal(o.redirect,"manual");downloaded++;return new Response("123456")};
+ assert.equal((await t.context.telegramBytes(t.env,"id",4,"limit")).error,"limit");
+ path="../bad";assert.ok((await t.context.telegramBytes(t.env,"id",10,"limit")).error);assert.equal(downloaded,1);
+ path="documents/demo.txt";t.context.fetch=async()=>new Response(null,{status:302});assert.ok((await t.context.telegramBytes(t.env,"id",10,"limit")).error);
+});
+test("concurrent initialization tolerates an older schema and another database binding",async()=>{
+ const t=makeEnv({oldSchema:true}),other=makeEnv();
+ await Promise.all([t.context.ensureSchema(t.env),t.context.ensureSchema(t.env)]);
+ await t.context.ensureSchema(other.env);
+ for(const x of [t,other])assert.equal(x.sql.prepare("SELECT count(*) n FROM planner_reminders WHERE attempts>0").get().n,0);
+});
+test("project recall stays in the current project and a chat reset discards stale file references",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  await t.context.saveMessage(t.env,"123","user","sharedquery secret-root");
+  await t.context.saveMessage(t.env,"123/p/sample","user","sharedquery project-content");
+  await t.context.setSetting(t.env,"project:123","sample");
+  await t.context.handleCommand(t.env,"123","/recall sharedquery");
+  assert.match(t.calls.at(-1).text,/project-content/);assert.doesNotMatch(t.calls.at(-1).text,/secret-root/);
+  await t.context.setSetting(t.env,"project:123","");
+  for(const k of ["file_ref","last_file","current_task"])await t.context.setSetting(t.env,k,"old");
+  await t.context.handleCommand(t.env,"123","/reset");
+  for(const k of ["file_ref","last_file","current_task"])assert.equal(await t.context.getSetting(t.env,k),null);
+});
+test("reply cannot automatically authorize a search or insert learned facts",async()=>{
+  const t=makeEnv();let looked=false;
+  t.context.callAI=async()=>'###TOOL### {"tool":"web_search","query":"hidden"}';
+  t.context.runTool=async()=>{looked=true;return "result"};
+  const msg={text:"خلاصه کن",reply_to_message:{text:"سرچ کن"}};
+  await sendReplyUpdate(t,msg,21);assert.equal(looked,false);
+  t.context.callAI=async()=>'خلاصه\\n###LEARN### {"memories":["sample detail"],"skills":[]}';
+  await sendReplyUpdate(t,msg,22);
+  assert.equal(t.sql.prepare("SELECT count(*) n FROM memories").get().n,0);
+  assert.equal(t.sql.prepare("SELECT count(*) n FROM pending WHERE kind='learn'").get().n,1);
+});
+test("actual provider packing preserves selected reply with older history and compact retry",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.GROQ_API_KEY="test";
+  const calls=[];
+  t.context.fetch=async(url,opts)=>{
+    if(url.includes("api.telegram.org"))return Response.json({ok:true});
+    calls.push(JSON.parse(opts.body));return calls.length===1?Response.json({},{status:413}):answer("پاسخ کامل");
+  };
+  await sendReplyUpdate(t,{text:"برنامه را توضیح بده",quote:{text:"chosen-section"},reply_to_message:{text:"متن طولانی ".repeat(300)+"chosen-section"}});
+  assert.equal(calls.length,2);
+  for(const c of calls){
+    assert.match(c.messages[0].content,/Telegram reply/);assert.match(c.messages.at(-1).content,/chosen-section/);
+    assert.match(c.messages.at(-1).content,/برنامه را توضیح بده/);
+  }
+  assert.ok(calls[1].messages[0].content.length<calls[0].messages[0].content.length);
+});

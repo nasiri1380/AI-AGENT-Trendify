@@ -755,24 +755,25 @@ async function runDueAutomations(env,scheduledTime) {
   const now=Number(scheduledTime)||Date.now();
   const due=await env.DB.prepare("SELECT * FROM automations WHERE enabled=1 AND next_run<=? ORDER BY next_run LIMIT 5").bind(now).all();
   for(const job of due.results||[]){
+    if(!ownsJob(env,job.chat_id))continue;
     const next=nextAutomationRun(job.schedule,now+1000,env.TIMEZONE||"UTC");
     if(!next){await env.DB.prepare("UPDATE automations SET enabled=0 WHERE id=?").bind(job.id).run();continue;}
     const claim=await env.DB.prepare("UPDATE automations SET next_run=?,last_run=? WHERE id=? AND enabled=1 AND next_run=?").bind(next,now,job.id,job.next_run).run();
     if(!(claim.meta?.changes>0))continue;
     try{
-      const out=await agentTurn(env,String(job.chat_id),"[سیستم] اجرای زمان‌بندی‌شده: "+job.name+"\n\n"+job.prompt);
-      if(!out||isAIError(out.text))throw new Error(String(out?.text||"پاسخ مدل ناموفق بود").slice(0,240));
+      const out=await agentTurn(usageScope(env),String(job.chat_id),"[سیستم] اجرای زمان‌بندی‌شده: "+job.name+"\n\n"+job.prompt);
+      if(!out||out.failed||isAIError(out.text))throw new Error(String(out?.text||"پاسخ مدل ناموفق بود").slice(0,240));
       await send(env,String(job.chat_id),out.text,out.markup);
       await env.DB.prepare("UPDATE automations SET retries=0 WHERE id=?").bind(job.id).run();
     }catch(e){
       const current=await env.DB.prepare("SELECT retries,max_retries FROM automations WHERE id=?").bind(job.id).first();
       const retries=Number(current?.retries||0)+1;
-      if(retries<=Number(current?.max_retries||3)){
+      if(retries<=Number(current?.max_retries??3)){
         await env.DB.prepare("UPDATE automations SET retries=?,next_run=? WHERE id=?").bind(retries,now+5*60000,job.id).run();
       }else{
         await env.DB.prepare("UPDATE automations SET retries=?,enabled=0 WHERE id=?").bind(retries,job.id).run();
       }
-      console.error("automation failed",job.id,String(e?.message||e).slice(0,200));
+      console.error("automation failed",job.id);
     }
   }
 }
@@ -901,7 +902,7 @@ if(m==="POST"&&p==="voice/test"){
 if(m==="GET"&&p==="state"){
 const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));
 const models=await modelSnapshot(env),byId=Object.fromEntries(models.items.map(r=>[r.id,r])),active=byId[models.active];
-return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:active?.model||"تنظیم‌نشده",provider:active?.name||"تنظیم‌نشده",preferred:models.preferred,active:models.active,availableModels:models.availableRoute.length,fallbacks:models.availableRoute.slice(1).map(id=>byId[id].name).join(" ← ")||"پیکربندی نشده",features:{"DeepSeek":!!byId.deepseek.ready,"Workers AI":!!byId.qwen.ready,"Groq":!!byId.groq.ready,"Bynara":!!byId.bynara.ready,"xKiro":!!byId.xkiro.ready,"بینایی":!!env.AI_VISION,"جستجوی وب":true,"حافظه هوشمند":true,"موتور وظایف پایدار":true,"گفتگوی زنده مینی‌اپ":true,"یادگیری از تجربه":true,"دستیار پیش‌دستانه":(await proactiveConfig(env)).enabled,"دریافت پیام صوتی":!!(env.AI&&typeof env.AI.run==="function"),"بکاپ GitHub":!!(env.GITHUB_TOKEN&&env.GITHUB_REPO),"رمزنگاری سرویس‌ها":!!env.VAULT_KEY,"مرورگر Cloudflare":!!(await getCredential(env,env.BROWSER_SERVICE||"cloudflare")),"Executor جداگانه":!!(executorBase(env)&&String(env.EXEC_TOKEN||"").length>=16),"نقش‌های کمکی DeepSeek":true,"حافظه مستقل تیم تخصصی":true,"پیشنهاد تغییر کد با تأیید PR":!!env.GITHUB_TOKEN,"بازگردانی نسخه Worker":true,"مدیریت امن کلید مدل‌ها":!!env.VAULT_KEY,"آمار عملکرد و خطا":true,"اتوماسیون زمان‌بندی‌شده":true,"اتوماسیون شبانه و گزارش هفتگی":true}})
+return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:active?.model||"تنظیم‌نشده",provider:active?.name||"تنظیم‌نشده",preferred:models.preferred,active:models.active,availableModels:models.availableRoute.length,fallbacks:models.availableRoute.slice(1).map(id=>byId[id].name).join(" ← ")||"پیکربندی نشده",features:{"DeepSeek":!!byId.deepseek.ready,"Workers AI":!!byId.qwen.ready,"Groq":!!byId.groq.ready,"Bynara":!!byId.bynara.ready,"xKiro":!!byId.xkiro.ready,"بینایی":visionEnabled(env),"جستجوی وب":true,"حافظه هوشمند":true,"موتور وظایف پایدار":true,"گفتگوی زنده مینی‌اپ":true,"یادگیری از تجربه":true,"دستیار پیش‌دستانه":(await proactiveConfig(env)).enabled,"دریافت پیام صوتی":!!(env.AI&&typeof env.AI.run==="function"),"بکاپ GitHub":!!(env.GITHUB_TOKEN&&env.GITHUB_REPO),"رمزنگاری سرویس‌ها":!!env.VAULT_KEY,"مرورگر Cloudflare":!!(await getCredential(env,env.BROWSER_SERVICE||"cloudflare")),"Executor جداگانه":!!(executorBase(env)&&String(env.EXEC_TOKEN||"").length>=16),"نقش‌های کمکی DeepSeek":true,"حافظه مستقل تیم تخصصی":true,"پیشنهاد تغییر کد با تأیید PR":!!env.GITHUB_TOKEN,"بازگردانی نسخه Worker":true,"مدیریت امن کلید مدل‌ها":!!env.VAULT_KEY,"آمار عملکرد و خطا":true,"اتوماسیون زمان‌بندی‌شده":true,"اتوماسیون شبانه و گزارش هفتگی":true}})
 }if(m==="GET"&&p==="memories"){const q=String(url.searchParams.get("q")||"").trim().slice(0,300);const rows=(await env.DB.prepare("SELECT id,content,category FROM memories ORDER BY id DESC LIMIT ?").bind(MAX_MEMORIES).all()).results||[];return dashJSON({items:q?rows.filter(x=>lexicalRecall(q,x)>0||normalizeRecall(x.content+" "+x.category).includes(normalizeRecall(q))):rows})}
 if(m==="POST"&&p==="memories"){const v=String(b.content||"").trim().slice(0,300),c=String(b.category||"general").trim().slice(0,40)||"general";if(!v)return bad("متن خالی است");const existing=await env.DB.prepare("SELECT id FROM memories WHERE content=?").bind(v).first();if(!existing&&Number((await env.DB.prepare("SELECT COUNT(*) AS c FROM memories").first()).c)>=MAX_MEMORIES)return bad("سقف حافظه پر شده است؛ یک حافظه قبلی را ویرایش یا حذف کن",409);await env.DB.prepare("INSERT INTO memories(content,created_at,category) VALUES(?,?,?) ON CONFLICT(content) DO UPDATE SET category=excluded.category").bind(v,Date.now(),c).run();return dashJSON({ok:true})}
 let x=p.match(/^memories\/(\d+)$/);if(m==="POST"&&x){const v=String(b.content||"").trim().slice(0,300),c=String(b.category||"general").trim().slice(0,40)||"general";if(!v)return bad("متن خالی است");await env.DB.prepare("UPDATE memories SET content=?,category=? WHERE id=?").bind(v,c,+x[1]).run();return dashJSON({ok:true})}if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM memories WHERE id=?").bind(+x[1]).run();return dashJSON({ok:true})}

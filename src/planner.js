@@ -727,7 +727,8 @@ async function plannerAgentRun(env,chatId,text,kind,tz,{requestKey=null,previous
     if(Date.now()+700>=deadline)break;
     if(!await active())return {text:"پردازش متوقف شده است؛ عملیات تازه اجرا نشد.",clarify:false};
     const messages=[{role:"system",content:system},{role:"user",content:JSON.stringify({...base,observations,format_error:validationError||(invalid?"Return valid JSON with the documented type and fields.":undefined)})}];
-    const raw=await callAI(env,messages,{max_tokens:2200,temperature:.15,timeout_ms:8000,deadline_ms:Math.min(deadline,Date.now()+23000),planner_compact:true,planner_protocol:true,planner_verified_dates:verifiedDates,planner_strict_date_answer:strictDateAnswer,trace:modelTrace,task_kind:"planning"}).catch(()=>null);
+    const raw=await callAI(env,messages,{max_tokens:2200,temperature:.15,timeout_ms:12500,deadline_ms:Math.min(deadline,Date.now()+26000),planner_compact:true,planner_protocol:true,planner_verified_dates:verifiedDates,planner_strict_date_answer:strictDateAnswer,trace:modelTrace,task_kind:"planning"}).catch(()=>null);
+    if(isAIError(raw)&&raw.includes("/budget"))return {text:raw.slice(AI_ERR.length).trim(),clarify:false};
     if(!raw||isAIError(raw))break;
     const data=parseJSON(raw);
     if(!data||typeof data!=="object"||Array.isArray(data)){invalid++;if(invalid>1)break;continue}

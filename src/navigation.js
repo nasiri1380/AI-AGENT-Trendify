@@ -124,7 +124,9 @@ async function startPanel(env,chatId){
 function replyMode(msg,env){
   const parent=msg.reply_to_message;
   if(!parent?.from?.is_bot||String(parent.from.id)!==String(env.TELEGRAM_TOKEN).split(":")[0])return null;
-  const m=parent.reply_markup?.inline_keyboard?.flat().map(x=>x.callback_data);
+  const keyboard=parent.reply_markup?.inline_keyboard;
+  if(!Array.isArray(keyboard))return null;
+  const m=keyboard.flat().map(x=>x?.callback_data);
   if(!m?.includes("ui:jobs")||!m.includes("ui:home"))return null;
   return new Map([["مقایسه خرید","shop"],["موسیقی","music"],["دریافت PDF","pdf"],["ساخت تصویر","image"],["جستجوی وب","search"],["خواندن لینک","read"],["تحقیق با منبع","web"],["کار طولانی","new"],["تیم تخصصی","team"]]).get(parent.text?.split("\n")[0]);
 }

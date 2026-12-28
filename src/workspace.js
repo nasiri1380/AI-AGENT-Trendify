@@ -30,9 +30,9 @@ async function projectNotes(env,chat,name){
 }
 // One encrypted owner inbox. Stale leases are not automatically replayed:
 // an interrupted agent turn may have already performed an external action.
-async function enqueueTurn(env,chat,update,text){
+async function enqueueTurn(env,chat,update,text,reference=null){
   const project=await activeProject(env,chat);
-  const payload=await encryptSecret(env,JSON.stringify({text,project}));
+  const payload=await encryptSecret(env,JSON.stringify({text,project,reference}));
   await env.DB.prepare("INSERT OR IGNORE INTO turn_inbox(owner,uid,payload,created) VALUES(?,?,?,?)").bind(chat,update,payload,Date.now()).run();
 }
 async function drainInbox(env,chat){
@@ -52,11 +52,17 @@ async function drainInbox(env,chat){
     if(head.reply)out=JSON.parse(await decryptSecret(env,head.reply));
     else{
       const data=JSON.parse(await decryptSecret(env,head.payload));
-      out=await agentTurn(env,chat,data.text,{project:data.project});
+      out=await agentTurn(env,chat,data.text,{project:data.project,reference:data.reference});
       const saved=await env.DB.prepare("UPDATE turn_inbox SET reply=?,payload='' WHERE seq=? AND lease=?").bind(await encryptSecret(env,JSON.stringify(out)),head.seq,token).run();
       if(!saved.meta.changes)return;
     }
-    await send(env,chat,out.text,out.markup);
+    // Persist delivery position with the encrypted reply, including the last ack
+    // so a failed cleanup does not replay an already delivered response.
+    await send(env,chat,out.text,out.markup,{next:out.delivered||0,ack:async delivered=>{
+      const sealed=await encryptSecret(env,JSON.stringify({...out,delivered}));
+      const result=await env.DB.prepare("UPDATE turn_inbox SET reply=?,until_ms=? WHERE seq=? AND lease=?").bind(sealed,Date.now()+180000,head.seq,token).run();
+      if(!result.meta?.changes)throw Error("lease expired");
+    }});
     await clear();
   }catch{
     await env.DB.prepare("UPDATE turn_inbox SET until_ms=? WHERE seq=? AND lease=?").bind(Date.now()+30000,head.seq,token).run();

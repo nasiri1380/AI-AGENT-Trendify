@@ -215,7 +215,8 @@ async function callAIInner(env, messages, opts = {}) {
   if(opts.reviewOf)order.sort((a,b)=>Number(a.id===opts.reviewOf)-Number(b.id===opts.reviewOf));
   const failures=[],attempts=[];
   const withinBudget=()=>!opts.deadline_ms||Date.now()+500<opts.deadline_ms;
-  const cooling=r=>!opts.planner_compact&&r.id!==preferred&&((r.id==="deepseek"&&Date.now()<kayaDeepSeekSkipUntil)||(r.id==="qwen"&&Date.now()<primarySkipUntil));
+  const paused=r=>(r.id==="deepseek"&&Date.now()<kayaDeepSeekSkipUntil)||(r.id==="qwen"&&Date.now()<primarySkipUntil);
+  const cooling=r=>!opts.planner_compact&&r.id!==preferred&&paused(r)&&order.some(other=>other.ready&&!paused(other));
   const missing={
     deepseek:"provider disabled or key missing",
     qwen:"provider disabled or binding unavailable",
@@ -238,16 +239,30 @@ async function callAIInner(env, messages, opts = {}) {
     attempts.push(route.short);
     // Prevent token accounting from a failed attempt contaminating the next model.
     if(opts.trace)delete opts.trace.usage;
-    const packed=packContext(messages,route.id,(await limitsFor(env)).mode==="eco"&&!opts.planner_protocol);
+    const compact=(await limitsFor(env)).mode==="eco"&&!opts.planner_protocol;
+    let input=messages;
+    let packed=packContext(input,route.id,compact);
+    if(route.id==="groq"&&!hasImage&&byteSize(JSON.stringify(packed))>18000){
+      packed=packContext(input,route.id,true);
+    }
     let result=await invokeModelRoute(env,route,packed,routeOpts);
+    let resized=false;
     if(isAIError(result)&&/HTTP 413|context_length_exceeded/i.test(result)&&withinBudget()&&!hasImage){
-      const reduced=packContext(messages,route.id,true);
-      if(byteSize(JSON.stringify(reduced))<byteSize(JSON.stringify(packed))){
+      if(route.id==="groq"&&opts.smallerSystem&&input[0]?.role==="system"){
+        const smaller=opts.smallerSystem();
+        if(byteSize(smaller)<byteSize(input[0].content))input=[{...input[0],content:smaller},...input.slice(1)];
+      }
+      const reduced=packContext(input,route.id,true,route.id==="groq"?12000:undefined);
+      const smaller=byteSize(JSON.stringify(reduced))<byteSize(JSON.stringify(packed));
+      const lowerOutput=route.id==="groq"&&(routeOpts.max_tokens||1500)>1200;
+      if(smaller||lowerOutput){
         await recordProviderEvent(env,route.event,route.model,false,Date.now()-started,result);
-        result=await invokeModelRoute(env,route,reduced,routeOpts);
+        resized=true;
+        packed=smaller?reduced:packed;
+        result=await invokeModelRoute(env,route,packed,lowerOutput?{...routeOpts,max_tokens:1200}:routeOpts);
       }
     }
-    if(isAIError(result)&&/completion token limit/i.test(result)&&!hasImage&&opts.deadline_ms-Date.now()>5000){
+    if(!resized&&isAIError(result)&&/completion token limit/i.test(result)&&!hasImage&&opts.deadline_ms-Date.now()>5000){
       await repairCount(env,"completion","retry");
       const retry=[...packed,{role:"user",content:"The response exceeded the output limit. Give a shorter complete response to the original request, preserving its required format. Do not omit closing delimiters."}];
       result=await invokeModelRoute(env,route,retry,{...routeOpts,timeout_ms:Math.min(9000,opts.deadline_ms-Date.now()),max_tokens:Math.min(6000,Math.max(1200,(opts.max_tokens||1500)*2))});
@@ -262,10 +277,10 @@ async function callAIInner(env, messages, opts = {}) {
     const ok=!isAIError(result);
     await recordProviderEvent(env,route.event,route.model,ok,Date.now()-started,result);
     if(EXPERIENCE_KINDS.includes(opts.task_kind))await recordExperience(env,"model",route.id,opts.task_kind,ok,Date.now()-started);
-    if(route.id==="deepseek"&&!protocolInvalid)kayaDeepSeekSkipUntil=ok?0:Date.now()+180000;
+    if(route.id==="deepseek"&&!protocolInvalid)kayaDeepSeekSkipUntil=ok?0:Date.now()+60000;
     if(route.id==="qwen"){qwenFailed=!ok&&!protocolInvalid;if(ok)primarySkipUntil=0;}
     if(!ok){failures.push(route.short+": "+String(result).slice(AI_ERR.length+1,AI_ERR.length+220));continue;}
-    if(qwenFailed)primarySkipUntil=Date.now()+180000;
+    if(qwenFailed)primarySkipUntil=Date.now()+60000;
     if(opts.trace){
       opts.trace.primary=route.model;
       opts.trace.provider=route.provider;
@@ -321,7 +336,7 @@ async function callWorkersAI(env, messages, opts = {}) {
     }
     return `${AI_ERR} Workers AI returned an empty or unsupported response`;
   } catch (e) {
-    const message = String(e?.message || e);
+    const message = /timeout/i.test(String(e?.message||e))?"timeout":"provider unavailable";
     return `${AI_ERR} Workers AI ${/timeout/i.test(message) ? "timeout" : "inference"}: ${message.slice(0, 260)}`;
   } finally {
     if (timer) clearTimeout(timer);
@@ -400,7 +415,7 @@ async function callProvider(cfg, messages, opts, attempts) {
     } catch (e) {
       last = e?.name === "AbortError" || String(e?.message || "").includes("timeout")
         ? "timeout: model provider exceeded request deadline"
-        : cfg.xkiro ? "network: xKiro request failed" : cfg.bynara ? "network: Bynara request failed" : "network: " + (e?.message || String(e));
+        : cfg.xkiro ? "network: xKiro request failed" : cfg.bynara ? "network: Bynara request failed" : "network: provider request failed";
     }
     if (attempt < attempts - 1) await new Promise((r) => setTimeout(r, 700));
   }

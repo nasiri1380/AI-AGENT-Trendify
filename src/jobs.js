@@ -372,7 +372,7 @@ async function transcribeLiveAudio(env,req){
   const cfg=await getVoiceConfig(env);
   if(!cfg.sttReady)return {error:"Workers AI برای تبدیل صوت آماده نیست."};
   try{
-    const b=await readVoiceBytes(req,VOICE_MAX_BYTES);
+    const b=await readBoundedBytes(req,VOICE_MAX_BYTES);
     if(!audioSignature(b))return {error:"قالب صوت نامعتبر است."};
     try{await reserveCost(env,"speech")}catch(e){return {error:e.message}}
     const result=await withDeadline(env.AI.run(VOICE_STT_MODEL,{audio:encodeAudio(b),task:"transcribe",...(cfg.language==="fa"?{language:"fa"}:{}),vad_filter:true}),25000);

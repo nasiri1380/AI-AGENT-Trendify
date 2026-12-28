@@ -341,9 +341,9 @@ async function toolDelegate(env, t) {
   return "شناسه گروه وظایف: " + parentId + "\n" + results.join("\n\n---\n\n");
 }
 
-async function toolSearchHistory(env,q){
+async function toolSearchHistory(env,q,scope){
   if(!q.trim())return "عبارت خالی بود.";
-  const chatId=String(env.OWNER_ID||"");
+  const chatId=String(scope||env.OWNER_ID||"");
   // Include the most recent messages (not only older context) for explicit history searches.
   const result=await retrieveRecall(env,chatId,q,{saved:false,includeRecent:true,timeout_ms:1800});
   const hits=result.ranked.slice(0,8);

@@ -1,8 +1,15 @@
 // ==================== دیتابیس: ساخت خودکار جدول‌ها ====================
 
-let schemaReady = false;
+const initializedSchemas=new WeakSet();
+async function ensureColumn(env,table,column,definition){
+  try{await env.DB.prepare("ALTER TABLE "+table+" ADD COLUMN "+column+" "+definition).run()}
+  catch(e){
+    const columns=await env.DB.prepare("PRAGMA table_info("+table+")").all();
+    if(!columns.results.some(c=>c.name===column))throw e;
+  }
+}
 async function ensureSchema(env) {
-  if (schemaReady) return;
+  if (initializedSchemas.has(env.DB)) return;
   const q = (sql) => env.DB.prepare(sql);
   await env.DB.batch([
     q("CREATE TABLE IF NOT EXISTS budget_daily(day TEXT,kind TEXT,spent INTEGER NOT NULL,calls INTEGER NOT NULL,reported INTEGER DEFAULT 0,PRIMARY KEY(day,kind))"),
@@ -59,24 +66,24 @@ async function ensureSchema(env) {
   // Backward-compatible migration for databases created before memory categories.
   const memoryColumns = await env.DB.prepare("PRAGMA table_info(memories)").all();
   if (!(memoryColumns.results || []).some((column) => column.name === "category")) {
-    await env.DB.prepare("ALTER TABLE memories ADD COLUMN category TEXT NOT NULL DEFAULT 'general'").run();
+    await ensureColumn(env,"memories","category","TEXT NOT NULL DEFAULT 'general'");
   }
   const skillColumns = await env.DB.prepare("PRAGMA table_info(skills)").all();
   if (!(skillColumns.results || []).some((column) => column.name === "enabled")) {
-    await env.DB.prepare("ALTER TABLE skills ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1").run();
+    await ensureColumn(env,"skills","enabled","INTEGER NOT NULL DEFAULT 1");
   }
   const usageColumns = await env.DB.prepare("PRAGMA table_info(usage_daily)").all();
   const haveUsage = new Set((usageColumns.results || []).map((column) => column.name));
   for (const [name, type] of [["prompt_tokens", "INTEGER NOT NULL DEFAULT 0"], ["completion_tokens", "INTEGER NOT NULL DEFAULT 0"], ["total_tokens", "INTEGER NOT NULL DEFAULT 0"]]) {
-    if (!haveUsage.has(name)) await env.DB.prepare("ALTER TABLE usage_daily ADD COLUMN " + name + " " + type).run();
+    if (!haveUsage.has(name)) await ensureColumn(env,"usage_daily",name,type);
   }
   await ensureReminderSchema(env);
-  schemaReady = true;
+  initializedSchemas.add(env.DB);
 }
 
-let reminderSchemaReady=false;
+const initializedReminders=new WeakSet();
 async function ensureReminderSchema(env){
-  if(reminderSchemaReady)return;
+  if(initializedReminders.has(env.DB))return;
   await env.DB.batch([
     env.DB.prepare("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS planner_reminders (id TEXT PRIMARY KEY,chat_id TEXT NOT NULL,title TEXT NOT NULL,message TEXT,remind_at INTEGER NOT NULL,sent_at INTEGER,created_at INTEGER NOT NULL)"),
@@ -95,5 +102,5 @@ async function ensureReminderSchema(env){
       if(!names.has(name))throw error;
     }
   }
-  reminderSchemaReady=true;
+  initializedReminders.add(env.DB);
 }

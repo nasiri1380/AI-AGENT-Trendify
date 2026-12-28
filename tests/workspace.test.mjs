@@ -89,10 +89,13 @@ test("encrypted snapshot restores notes and memory, fails closed with wrong key"
  t.context.ghRead=async(e,k)=>files.has(k)?{text:files.get(k)}:null;
  await t.context.projectCommand(t.env,"123","/project","project-A");
  t.sql.prepare("INSERT INTO memories(content,created_at,category) VALUES('private-memory',0,'general')").run();
- await t.context.backupToGitHub(t.env);assert.equal(files.size,1);assert.doesNotMatch(files.get("snapshot.enc.json"),/private-memory|project-A/);
- t.sql.exec("DELETE FROM workspaces; DELETE FROM memories");
+ const schedule=await t.context.examStorageKey(t.env,"123");
+ await t.context.setSetting(t.env,schedule,JSON.stringify({rows:[{title:"private-exam-title",key:"2027-01-26",minute:480,end:540}]}));
+ await t.context.backupToGitHub(t.env);assert.equal(files.size,1);assert.doesNotMatch(files.get("snapshot.enc.json"),/private-memory|project-A|private-exam-title/);
+ t.sql.exec("DELETE FROM workspaces; DELETE FROM memories; DELETE FROM settings WHERE key GLOB 'exam_schedule:*'");
  await t.context.restoreFromGitHub(t.env);
  assert.equal(t.sql.prepare("SELECT name FROM workspaces").get().name,"project-A");
+ assert.equal((await t.context.storedExams(t.env,"123"))[0].title,"private-exam-title");
  assert.equal(t.sql.prepare("SELECT content FROM memories").get().content,"private-memory");
  t.env.VAULT_KEY="wrong";await assert.rejects(t.context.restoreFromGitHub(t.env));
 });

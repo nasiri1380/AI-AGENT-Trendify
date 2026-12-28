@@ -1,5 +1,5 @@
 // Propose only scoped source changes. Build mirrors atomically on a separate branch.
-const repairModules=["agenda","navigation","retrieval","discovery","memory","routing","telegram","files","voice","workspace","jobs","agent","providers","assistant","planner","dashboard"];
+const repairModules=["agenda","exams","mobile","replies","navigation","retrieval","discovery","memory","routing","telegram","files","voice","workspace","jobs","agent","providers","assistant","planner","dashboard"];
 function checkedPatch(source,edits){
   let next=source;
   for(const {find,replace} of edits){

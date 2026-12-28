@@ -3,7 +3,7 @@ async function tg(env, method, body) {
   const timer = setTimeout(() => ctl.abort("Telegram API timeout"), 8000);
   try {
     return await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/${method}`, {
-      method: "POST",
+      method: "POST", redirect:"manual",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal: ctl.signal
@@ -13,10 +13,11 @@ async function tg(env, method, body) {
   }
 }
 
-async function send(env, chatId, text, markup) {
+async function send(env, chatId, text, markup, progress=null) {
   const approval=markup?.inline_keyboard?.some(row=>row.some(x=>/^(ap|rj):/.test(x.callback_data||"")));
   const parts=phoneChunks(phoneLayout(text,approval));
   for(const [i,part] of parts.entries()){
+    if(i<(progress?.next||0))continue;
     const body={chat_id:chatId,...part,...(markup&&i===parts.length-1?{reply_markup:markup}:{})};
     let res=await tg(env,"sendMessage",body);
     let payload=await res.json().catch(()=>null);
@@ -29,6 +30,7 @@ async function send(env, chatId, text, markup) {
     if (!res.ok || !payload?.ok) {
       throw new Error(`Telegram sendMessage failed (HTTP ${res.status}): ${String(payload?.description || "invalid response").slice(0, 180)}`);
     }
+    if(progress)await progress.ack(i+1);
   }
 }
 

@@ -31,7 +31,7 @@ async function reserveCost(env,kind,n=1){
   if(!result.meta?.changes){m[kind]-=n;throw error()}
   let settled=false;
   return async actual=>{
-    if(settled||!Number.isSafeInteger(actual)||actual<1)return;
+    if(settled||!Number.isSafeInteger(actual)||actual<0)return;
     settled=true;
     const diff=actual-n;
     try{
@@ -58,8 +58,13 @@ async function invokeModelRoute(env,route,messages,opts){
   let settle;
   try{settle=await reserveCost(env,"tokens",estimateInput(messages)+(opts.max_tokens??1500))}
   catch(e){return AI_ERR+" "+e.message}
-  try{return await rawModelRoute(env,route,messages,{...opts,trace})}
-  finally{await settle(trace.usage?.total_tokens)}
+  let answer;
+  try{answer=await rawModelRoute(env,route,messages,{...opts,trace});return answer}
+  finally{
+    const rejected=answer&&isAIError(answer)&&/^HTTP (401|402|403|413|429)\b/.test(answer.slice(AI_ERR.length).trim());
+    if(trace.usage?.total_tokens>0)await settle(trace.usage.total_tokens);
+    else if(rejected)await settle(0);
+  }
 }
 async function budgetStatus(env){
   const cfg=await limitsFor(env);

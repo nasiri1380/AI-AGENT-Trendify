@@ -18,7 +18,7 @@ function gh(env, path, init = {}) {
   const url = `https://api.github.com/repos/${env.GITHUB_REPO}/contents/` +
     path.split("/").map(encodeURIComponent).join("/");
   return fetch(url, {
-    ...init,
+    ...init,redirect:"manual",signal:AbortSignal.timeout(15000),
     headers: {
       Authorization: `Bearer ${env.GITHUB_TOKEN}`,
       Accept: "application/vnd.github+json",
@@ -97,6 +97,7 @@ async function backupToGitHub(env, prefix = "") {
     "models.json": JSON.stringify(modelSettings.results, null, 2)
   };
   files["workspaces.json"]=JSON.stringify((await env.DB.prepare("SELECT * FROM workspaces WHERE owner=?").bind(String(env.OWNER_ID)).all()).results);
+  files["exam_schedules.json"]=JSON.stringify((await env.DB.prepare("SELECT key,value FROM settings WHERE key GLOB 'exam_schedule:*'").all()).results.filter(row=>jobJSON(row.key.slice("exam_schedule:".length),[])[0]===String(env.OWNER_ID)));
   files["relations.json"]=JSON.stringify((await env.DB.prepare("SELECT key,value FROM settings WHERE key LIKE 'graph:%'").all()).results);
   files["recipes.json"]=JSON.stringify((await env.DB.prepare("SELECT id,title,data,created FROM repair_recipes").all()).results);
   await sealBackup(env,prefix,files);
@@ -140,7 +141,14 @@ async function restoreFromGitHub(env) {
   for(const row of JSON.parse(snapshot?.["recipes.json"]||"[]")){
     if(/^[a-f0-9]{8}$/.test(row.id)&&validRecipe(jobJSON(row.data,null)))stmts.push(env.DB.prepare("INSERT OR IGNORE INTO repair_recipes(id,title,data,created,enabled) VALUES(?,?,?,?,0)").bind(row.id,row.title,row.data,row.created));
   }
-  if(snapshot)await restoreWorkspace(env,snapshot,stmts);
+  if(snapshot){
+    await restoreWorkspace(env,snapshot,stmts);
+    for(const row of JSON.parse(snapshot["exam_schedules.json"]||"[]")){
+      const key=jobJSON(String(row.key).slice("exam_schedule:".length),null);
+      if(!Array.isArray(key)||typeof key[1]!=="string"||!Array.isArray(jobJSON(row.value,null)?.rows))throw Error("برنامه امتحانات در بکاپ معتبر نیست");
+      stmts.push(env.DB.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)").bind("exam_schedule:"+JSON.stringify([String(env.OWNER_ID),key[1]]),row.value));
+    }
+  }
   const [personaFile, memFile, memoriesJson, skillsJson, personasJson, agentMemoriesJson, automationsJson, modelsJson] = await Promise.all([
     read(env, "persona.md"), read(env, "memories.md"), read(env, "memories.json"),
     read(env, "skills.json"), read(env, "personas.json"), read(env, "agent_memories.json"),

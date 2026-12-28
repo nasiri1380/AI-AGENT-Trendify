@@ -8,23 +8,20 @@ const bytesToB64 = (bytes) => {
 
 async function fetchTelegramImage(env, msg) {
   let fileId, size = 0;
-  if (msg.photo) {
+  if (msg.photo?.length) {
     // بزرگ‌ترین اندازه‌ای که زیر حدود ۱ مگابایت باشد (صرفه‌جویی در CPU و توکن)
     const sorted = [...msg.photo].sort((a, b) => (a.file_size || 0) - (b.file_size || 0));
     const pick = [...sorted].reverse().find((p) => (p.file_size || 0) <= 1000000) || sorted[0];
     fileId = pick.file_id; size = pick.file_size || 0;
   } else {
+    if(!msg.document?.file_id)return {error:"تصویر قابل دریافت نیست."};
     fileId = msg.document.file_id; size = msg.document.file_size || 0;
   }
   if (size > 4000000) return { error: "تصویر خیلی بزرگ است (بیشتر از ۴ مگابایت)." };
 
-  const info = await (await tg(env, "getFile", { file_id: fileId })).json().catch(() => null);
-  const path = info && info.result && info.result.file_path;
-  if (!path) return { error: "نتوانستم تصویر را از تلگرام بگیرم." };
-
-  const res = await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_TOKEN}/${path}`);
-  if (!res.ok) return { error: "دانلود تصویر ناموفق بود." };
-  const buf = new Uint8Array(await res.arrayBuffer());
+  const download=await telegramBytes(env,fileId,4000000,"تصویر خیلی بزرگ است (بیشتر از ۴ مگابایت).");
+  if(download.error)return download;
+  const {buf,path}=download;
   if (buf.length > 4000000) return { error: "تصویر خیلی بزرگ است (بیشتر از ۴ مگابایت)." };
 
   const ext = (path.split(".").pop() || "jpg").toLowerCase();
@@ -45,14 +42,9 @@ async function fetchTelegramFile(env, msg) {
   const name = String(d.file_name || "file").slice(0, 100);
   if ((d.file_size || 0) > MAX_FILE_BYTES) return { error: BIG_MSG };
 
-  const info = await (await tg(env, "getFile", { file_id: d.file_id })).json().catch(() => null);
-  const path = info && info.result && info.result.file_path;
-  if (!path) return { error: "نتوانستم فایل را از تلگرام بگیرم." };
-
-  const res = await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_TOKEN}/${path}`);
-  if (!res.ok) return { error: "دانلود فایل ناموفق بود." };
-  const buf = new Uint8Array(await res.arrayBuffer());
-  if (buf.length > MAX_FILE_BYTES) return { error: BIG_MSG };
+  const download=await telegramBytes(env,d.file_id,MAX_FILE_BYTES,BIG_MSG);
+  if(download.error)return download;
+  const {buf}=download;
 
   const r = await extractText(name, d.mime_type || "", buf);
   if (r.error) return r;
@@ -268,12 +260,9 @@ async function loadLastFile(env,suffix="") {
   try { ref = JSON.parse((await getSetting(env, "file_ref"+suffix)) || "null"); } catch {}
   if (!ref || Date.now() - ref.ts > 24 * 3600000) return { error: "فایلی در دسترس نیست؛ از کاربر بخواه دوباره بفرستد." };
 
-  const info = await (await tg(env, "getFile", { file_id: ref.file_id })).json().catch(() => null);
-  const path = info && info.result && info.result.file_path;
-  if (!path) return { error: "نتوانستم فایل را دوباره از تلگرام بگیرم." };
-  const res = await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_TOKEN}/${path}`);
-  if (!res.ok) return { error: "دانلود دوباره‌ی فایل ناموفق بود." };
-  const buf = new Uint8Array(await res.arrayBuffer());
+  const download=await telegramBytes(env,ref.file_id,MAX_FILE_BYTES,BIG_MSG);
+  if(download.error)return download;
+  const {buf}=download;
   const r = await extractText(ref.name, ref.mime || "", buf);
   if (r.error) return r;
   return { name: ref.name, text: String(r.text), editable: !/\.(docx|pptx|xlsx)$/i.test(ref.name) };
@@ -330,4 +319,17 @@ async function toolEditFile(env, chatId, t, sentFiles,suffix="") {
   if (!ok) return "ارسال فایل ویرایش‌شده در تلگرام ناموفق بود.";
   sentFiles.push(text.trim().slice(0, 5000));
   return `${edits.length} ویرایش اعمال شد و فایل کامل «${name}» (${text.length} کاراکتر) برای کاربر ارسال شد. حالا فقط یک توضیح کوتاه از تغییرها بده و کد را تکرار نکن.`;
+}
+async function telegramBytes(env,fileId,limit,oversize){
+  const issue={error:"دریافت فایل از تلگرام کامل نشد. دوباره تلاش کن."};
+  if(!fileId||typeof fileId!=="string")return issue;
+  try{
+    const info=await (await tg(env,"getFile",{file_id:fileId})).json();
+    const path=info?.result?.file_path;
+    if(!info?.ok||typeof path!=="string"||!/^([A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+$/.test(path)||path.split("/").some(p=>p==="."||p===".."))return issue;
+    if(Number(info.result.file_size)>limit)return {error:oversize};
+    const res=await fetch("https://api.telegram.org/file/bot"+env.TELEGRAM_TOKEN+"/"+path,{redirect:"manual",signal:AbortSignal.timeout(12000)});
+    if(!res.ok)return issue;
+    return {buf:await readBoundedBytes(res,limit),path};
+  }catch(e){return e?.message==="body too large"?{error:oversize}:issue}
 }

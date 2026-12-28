@@ -142,14 +142,15 @@ async function handleCommand(env, chatId, text, msgId) {
         await env.DB.batch([env.DB.prepare("DELETE FROM messages WHERE chat_id=?").bind(scope),env.DB.prepare("DELETE FROM memory_archive WHERE chat_id=?").bind(scope),...["last_file","file_ref","current_task"].map(key=>env.DB.prepare("DELETE FROM settings WHERE key=?").bind(key+":"+scope))]);
         return send(env,chatId,"تاریخچه این پروژه پاک شد. یادداشت‌ها باقی موند.");
       }}
-      await env.DB.prepare("DELETE FROM settings WHERE key=?").bind("planner_last_turn:"+String(chatId)).run().catch(()=>{});
+      await env.DB.prepare("DELETE FROM settings WHERE key IN (?,?,?,?)").bind("planner_last_turn:"+String(chatId),"last_file","file_ref","current_task").run();
       await env.DB.prepare("DELETE FROM pending WHERE chat_id=? AND kind='planner_ai'").bind(String(chatId)).run().catch(()=>{});
       await env.DB.batch([env.DB.prepare("DELETE FROM messages WHERE chat_id = ?").bind(chatId),env.DB.prepare("DELETE FROM memory_archive WHERE chat_id=?").bind(chatId),env.DB.prepare("DELETE FROM durable_jobs WHERE chat_id=? AND kind='chat'").bind(chatId)]);
-      return send(env, chatId, "تاریخچه گفتگو، گفتگوی زنده مینی‌اپ و گزیده‌های آرشیوی پاک شدند (حافظه، اسکیل‌ها و وظایف بلندمدت حفظ شدند).");
+      return send(env, chatId, "تاریخچه گفتگو، فایل اخیر و گزیده‌های آرشیوی پاک شدند (حافظه، اسکیل‌ها و وظایف بلندمدت حفظ شدند).");
 
     case "/recall": {
       if(!arg)return send(env,chatId,"برای جست‌وجوی حافظه و گفتگوهای قدیمی: /recall عبارت\nحالت معنایی از بخش حافظه مینی‌اپ قابل مدیریت است.");
-      const found=await retrieveRecall(env,chatId,arg,{includeRecent:true,timeout_ms:4500});
+      const project=await activeProject(env,chatId);
+      const found=await retrieveRecall(env,project?chatId+"/p/"+project:chatId,arg,{saved:!project,includeRecent:true,timeout_ms:4500});
       const hits=found.ranked.slice(0,8);
       return send(env,chatId,hits.length?"🧠 "+(found.semantic?"جست‌وجوی معنایی و متنی":"جست‌وجوی متنی")+"\n"+hits.map(x=>"• "+(x.kind==="memory"?"حافظه #"+x.id:"گفتگو · "+new Date(x.created_at).toISOString().slice(0,10))+"\n"+x.content.slice(0,500)).join("\n\n"):"مورد مرتبطی پیدا نشد.");
     }

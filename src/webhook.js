@@ -53,6 +53,7 @@ export default {
         if (msg) await send(env, chatId, `OWNER_ID تنظیم نشده. آیدی چت شما: ${chatId}\nاین را در متغیرها بگذارید و دوباره دیپلوی کنید.`);
         return new Response("OK");
       }
+      if (msg?.from?.id!=null&&String(msg.from.id)!==String(env.OWNER_ID))return new Response("OK");
       if (chatId !== String(env.OWNER_ID)) return new Response("OK");
       if (cq && String(cq.from?.id) !== String(env.OWNER_ID)) return new Response("OK");
       notifyChat = chatId;
@@ -72,11 +73,17 @@ export default {
         return new Response("OK");
       }
 
+      if(msg.reply_to_message?.chat?.id!=null&&String(msg.reply_to_message.chat.id)!==chatId)delete msg.reply_to_message;
+      const reference=telegramReference(msg,env);
       let text = String(msg.text || msg.caption || "").trim();
+      if(reference&&/^\/read(?:@\w+)?(?:\s|$)/i.test(text)&&!text.includes("://")){
+        const url=(reference.selected||reference.original||"").match(/https?:\/\/[^\s<>"«»]+/i)?.[0];
+        if(url&&!url.includes("[")&&webSafeURL(url))text+=" "+url;
+      }
       ctx.waitUntil(typing(env, chatId));
       if(!isVoiceMsg&&!isFileMsg&&!isImageMsg&&await budgetCommand(env,chatId,text))return new Response('OK');
       if(!isVoiceMsg&&!isFileMsg&&!isImageMsg&&await repairCommand(env,chatId,text))return new Response("OK");
-      if((!isVoiceMsg||msg.audio&&/^\/saveaudio(?:\s|$)/i.test(text))&&await assistantRoute(env,chatId,msg,text))return new Response("OK");
+      if((!isVoiceMsg||msg.audio&&/^\/saveaudio(?:\s|$)/i.test(text))&&await assistantRoute(env,chatId,msg,text,reference))return new Response("OK");
       let voiceCfg=null;
       if(isVoiceMsg){
         voiceCfg=await getVoiceConfig(env);
@@ -87,6 +94,15 @@ export default {
         await send(env,chatId,"🎙 متن تشخیص داده‌شده:\n"+text);
       }
 
+      if(reference&&(isVoiceMsg||isImageMsg||isFileMsg||!text.startsWith("/")||/^\/(?:plan|planner)(?:@\w+)?\s+\S/i.test(text))){
+        if(!isVoiceMsg&&!isImageMsg&&!isFileMsg)text=text.replace(/^\/(?:plan|planner)(?:@\w+)?\s+/i,"");
+        const out=await replyTurn(env,msg,chatId,text,reference,claimedUpdateId,isVoiceMsg);
+        if(out){
+          await send(env,chatId,out.text,out.markup);
+          if(voiceCfg&&out.voiceText)ctx.waitUntil(respondWithVoice(env,chatId,out.voiceText,voiceCfg));
+        }
+        return new Response("OK");
+      }
       if(!isImageMsg&&!isFileMsg&&!isVoiceMsg){
         const mode=replyMode(msg,env);
         if(["search","read"].includes(mode)&&!text.startsWith("/"))text="/"+mode+" "+text;
@@ -161,7 +177,7 @@ export default {
       }
       let image = null;
       if (isImageMsg) {
-        if (!env.AI_VISION) {
+        if (!visionEnabled(env)) {
           await send(env, chatId, "تصویر را دریافت کردم ولی مدل فعلی تصویر نمی‌فهمد. با یک مدل بینا (مثل Qwen 3.8 27B via Groq) متغیر AI_VISION=1 را بگذار.");
           return new Response("OK");
         }
@@ -190,14 +206,14 @@ export default {
       if(voiceCfg&&out.voiceText)ctx.waitUntil(respondWithVoice(env,chatId,out.voiceText,voiceCfg));
     } catch (err) {
       handlerFailed = true;
-      console.error(err);
+      console.error("webhook processing failed");
       // Allow Telegram to retry after a failed handler; successful updates remain claimed.
       if (claimedUpdateId !== null) {
         await env.DB.prepare("DELETE FROM processed_updates WHERE update_id = ?")
           .bind(claimedUpdateId).run().catch(() => {});
       }
       if (notifyChat) {
-        await send(env, notifyChat, `⚠️ خطای داخلی: ${String((err && err.message) || err).slice(0, 300)}\nدوباره امتحان کن یا کار را کوچک‌تر کن.`).catch(() => {});
+        await send(env, notifyChat, "⚠️ پردازش پیام کامل نشد. پیش از تکرار درخواست، وضعیت آن را بررسی کن.").catch(() => {});
       }
     }
     return new Response(handlerFailed ? "Retry" : "OK", { status: handlerFailed ? 500 : 200 });

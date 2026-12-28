@@ -49,14 +49,14 @@ async function updateVoiceConfig(env,b){
   await env.DB.batch(statements);
   return publicVoice(await getVoiceConfig(env));
 }
-async function readVoiceBytes(res,limit=VOICE_MAX_BYTES){
+async function readBoundedBytes(res,limit=VOICE_MAX_BYTES){
   const declared=Number(res.headers.get("content-length")||0);
-  if(declared>limit)throw Error("audio too large");
-  if(!res.body)throw Error("audio missing");
+  if(declared>limit)throw Error("body too large");
+  if(!res.body)throw Error("body missing");
   const reader=res.body.getReader(),chunks=[];let length=0;
-  try{for(;;){const {done,value}=await reader.read();if(done)break;length+=value.length;if(length>limit)throw Error("audio too large");chunks.push(value)}}
+  try{for(;;){const {done,value}=await reader.read();if(done)break;length+=value.length;if(length>limit)throw Error("body too large");chunks.push(value)}}
   finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
-  if(!length)throw Error("audio missing");
+  if(!length)throw Error("body missing");
   const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length}
   return bytes;
 }
@@ -91,7 +91,7 @@ async function transcribeTelegramVoice(env,msg,cfg){
     try{
       const res=await fetch("https://api.telegram.org/file/bot"+env.TELEGRAM_TOKEN+"/"+path,{signal:ctl.signal,redirect:"manual"});
       if(!res.ok)throw Error("download failed");
-      bytes=await readVoiceBytes(res);
+      bytes=await readBoundedBytes(res);
     }finally{clearTimeout(timer)}
     if(!audioSignature(bytes))return {error:"قالب صوت پشتیبانی نمی‌شود. پیام صوتی تلگرام یا MP3/M4A/WAV ارسال کن."};
   }catch{return {error:"دریافت پیام صوتی ناموفق بود. دوباره ارسال کن."}}
@@ -130,7 +130,7 @@ async function synthesizeVoice(cfg,text,env={}){
   try{
     const res=await fetch(url,{method:"POST",headers,body,signal:ctl.signal,redirect:"manual"});
     if(!res.ok)return {ok:false,error:"HTTP "+res.status+": "+(res.status===401||res.status===403?"کلید یا دسترسی نامعتبر":res.status===429?"محدودیت سهمیه":"ساخت صدا ناموفق")};
-    const bytes=await readVoiceBytes(res,VOICE_MAX_BYTES);
+    const bytes=await readBoundedBytes(res,VOICE_MAX_BYTES);
     if(audioSignature(bytes)!=="mp3")return {ok:false,error:"پاسخ صوتی معتبر دریافت نشد."};
     return {ok:true,bytes,truncated:String(text||"").length>VOICE_REPLY_LIMIT};
   }catch{return {ok:false,error:"اتصال سرویس صوتی ناموفق یا زمان درخواست تمام شد."}}

@@ -8,8 +8,8 @@ function fitText(text,limit){
   const b=encode.encode(text),n=Math.floor(length*.65);
   return decode.decode(b.slice(0,n)).replace(/\uFFFD$/,"")+cut+decode.decode(b.slice(b.length-length+n)).replace(/^\uFFFD/,"");
 }
-function packContext(messages,route,compact=false){
-  const limit=(route==="groq"?30000:64000)*(compact?.58:1);
+function packContext(messages,route,compact=false,override){
+  const limit=override??(route==="groq"?30000:64000)*(compact?.58:1);
   const recent=messages.findLastIndex(x=>x.role==="user");
   let firstUser=recent;
   while(firstUser>=2&&String(messages[firstUser]?.content).startsWith("نتیجه ابزار "))firstUser-=2;
@@ -24,7 +24,8 @@ function packContext(messages,route,compact=false){
     if(i<0||keep.has(i))continue;
     const m=messages[i];
     if(Array.isArray(m.content)){
-      keep.set(i,m);left-=byteSize(JSON.stringify(m.content.filter(x=>x.type==="text")));continue;
+      const parts=m.content.map(x=>x.type==="text"?{...x,text:fitText(x.text,Math.max(3000,left-500))}:x);
+      keep.set(i,{...m,content:parts});left-=byteSize(JSON.stringify(parts.filter(x=>x.type==="text")));continue;
     }
     const s=String(m.content||"");
     const key=m.role+"\n"+s;

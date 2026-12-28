@@ -49,14 +49,14 @@ async function followUpTick(env,day,now){
   await enqueueProactive(env,"watch:"+day,"watch","نتایج تازه برای "+q+"\n"+hits.map(x=>x.title+"\n"+x.url).join("\n\n"),now);
   await setSetting(env,"watch_sig",sig);
 }
-async function assistantRoute(env,chat,msg,text){
+async function assistantRoute(env,chat,msg,text,reference=null){
   const mode=replyMode(msg,env);
   if(!text.startsWith("/")&&["shop","pdf","image","music"].includes(mode))text="/"+mode+" "+text;
   const m=text.match(/^\/(image|edit|saveaudio|music|shop|pdf|watch|linkfact|facts|unlinkfact|repo)(?:@\w+)?(?:\s+|$)/i);
   let cmd=m?.[1].toLowerCase(),q=text.slice(m?.[0].length||0).trim();
-  if(!cmd&&/^(?:یک |یه )?(عکس|تصویر|پوستر|لوگو).*?(بساز|طراحی کن|تولید کن)/.test(text))cmd="image";
-  if(!cmd&&(msg.photo||msg.reply_to_message?.photo||msg.document?.mime_type?.startsWith("image/"))&&/ویرایش کن|ادیت کن|پس.?زمینه.*(?:عوض|حذف) کن/.test(text))cmd="edit";
-  if(!cmd&&/^(?:لطفا |لطفاً )?(?:لینک )?(?:موزیک|آهنگ)\s+/.test(text)&&!/نفرست|بدون سرچ|جستجو نکن|سرچ نکن/.test(text)&&/بفرست|لینک|پیدا کن/.test(text))cmd="music";
+  if(!cmd&&!reference&&/^(?:یک |یه )?(عکس|تصویر|پوستر|لوگو).*?(بساز|طراحی کن|تولید کن)/.test(text))cmd="image";
+  if(!cmd&&(msg.photo||msg.reply_to_message?.photo||msg.reply_to_message?.document?.mime_type?.startsWith("image/")||msg.document?.mime_type?.startsWith("image/"))&&/ویرایش کن|ادیت کن|پس.?زمینه.*(?:عوض|حذف) کن/.test(text))cmd="edit";
+  if(!cmd&&!reference&&/^(?:لطفا |لطفاً )?(?:لینک )?(?:موزیک|آهنگ)\s+/.test(text)&&!/نفرست|بدون سرچ|جستجو نکن|سرچ نکن/.test(text)&&/بفرست|لینک|پیدا کن/.test(text))cmd="music";
   if(!cmd)return false;
   const reply=t=>send(env,chat,t);
   if(["image","edit"].includes(cmd))await imageStudio(env,chat,msg,q,cmd==="edit");
