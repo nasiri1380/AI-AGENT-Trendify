@@ -44,7 +44,7 @@ const buttons = (id, yes, no) => ({
 function readableReply(value,planner=false){
   const text=String(value).replace(/\r\n?/g,"\n");
   if(text.includes(String.fromCharCode(96)))return text;
-  const lines=text.split("\n").map(line=>{
+  const lines=replyTables(text,renderReplyTable).split("\n").map(line=>{
     if(!/[\u0600-\u06ff]/u.test(line))return line;
     if(/(?:^|:)[ \t]*[-•][ \t]+(?=\p{L})/u.test(line)&&
         /[ \t][-•][ \t]+\p{L}/u.test(line)){
@@ -61,4 +61,53 @@ function readableReply(value,planner=false){
     .replace(/^[•-][ \t]+([^:\n]{1,140}):[ \t]*([۰-۹٠-٩0-9]{4}\/[۰-۹٠-٩0-9]{1,2}\/[۰-۹٠-٩0-9]{1,2})[ \t]+([^:\n\d۰-۹٠-٩]{2,18}?)[ \t]+([۰-۹٠-٩0-9]{1,2}:[۰-۹٠-٩0-9]{2})[ \t]*[-–—][ \t]*([۰-۹٠-٩0-9]{1,2}:[۰-۹٠-٩0-9]{2})(?=[ \t]|$)/gmu,
       "\n• $1\n$3، $2\nساعت $4 تا $5\n")
     .replace(/(ساعت [^\n]{1,18} تا [^\n]{1,5})\n[ \t]+/g,"$1\n\n").replace(/\n{3,}/g,"\n\n").trim();
+}
+
+// Accept both multi-line Markdown and rows joined by spaces after copying.
+function replyTables(text,render){
+  const divider=/\|[ \t]*:?-{2,}:?[ \t]*\|(?:[ \t]*:?-{2,}:?[ \t]*\|){1,11}/g;
+  let output="",cursor=0;
+  for(const match of text.matchAll(divider)){
+    if(match.index<cursor)continue;
+    const count=match[0].split("|").length-2;
+    const before=text.slice(Math.max(cursor,match.index-1200),match.index);
+    const header=before.match(new RegExp("\\|(?:[^|\\n]{1,90}\\|){"+count+"}\\s*$"));
+    if(!header)continue;
+    const cells=line=>line.trim().slice(1,-1).split("|").map(x=>x.trim().replace(/^\*\*(.+)\*\*$/,"$1"));
+    const names=cells(header[0]);
+    if(names.some(x=>!x))continue;
+    const row=new RegExp("\\s*\\|(?:[^|\\n]{0,800}\\|){"+count+"}","y");
+    const rows=[];
+    let pos=match.index+match[0].length;
+    while(pos<text.length){
+      row.lastIndex=pos;
+      const item=row.exec(text);
+      if(!item)break;
+      rows.push(cells(item[0]));pos=row.lastIndex;
+    }
+    if(!rows.length)continue;
+    const start=match.index-header[0].length;
+    output+=text.slice(cursor,start).trimEnd()+"\n\n"+render(names,rows)+"\n\n";
+    cursor=pos;
+  }
+  return cursor?(output+text.slice(cursor).trimStart()).replace(/\n{3,}/g,"\n\n").trim():text;
+}
+function renderReplyTable(names,rows){
+  const title=names.findIndex(x=>/^(?:نام درس|درس|عنوان|امتحان|نام امتحان|آزمون)$/.test(x));
+  const day=names.findIndex(x=>/^روز( هفته)?$/.test(x));
+  const date=names.findIndex(x=>/^تاریخ( امتحان| آزمون)?$/.test(x));
+  const time=names.findIndex(x=>/^(ساعت|زمان)( امتحان| آزمون)?$/.test(x));
+  return rows.map((r,i)=>{
+    const fields=[],used=new Set();
+    if(title>=0&&date>=0&&r[title]&&r[date]){
+      fields.push("• "+r[title],[r[day],r[date]].filter(Boolean).join("، "));
+      if(r[time])fields.push("ساعت "+r[time].replace(/([۰-۹٠-٩0-9]:[۰-۹٠-٩0-9]{2})\s*[-–—]\s*(?=[۰-۹٠-٩0-9])/,"$1 تا "));
+      for(const j of [title,day,date,time])used.add(j);
+    }
+    names.forEach((name,j)=>{
+      if(used.has(j)||(/^(#|ردیف)$/.test(name)&&normalizeReminderText(r[j])===String(i+1)))return;
+      fields.push((fields.length?"":"• ")+name+" — "+(r[j]||"—"));
+    });
+    return fields.join("\n");
+  }).join("\n\n");
 }

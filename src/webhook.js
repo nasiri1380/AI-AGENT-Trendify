@@ -136,6 +136,7 @@ export default {
       if(!isImageMsg&&!isFileMsg){
         const report=agendaIntent(text);
         if(report){await send(env,chatId,await agendaReport(env,report,text));return new Response("OK");}
+        if(examQuestion(text)){const reply=await handlePlannerRequest(env,chatId,text);if(reply){await send(env,chatId,reply);return new Response("OK")}}
         const plannerKind=plannerRequestType(text);
         if(plannerKind&&plannerAnalysisNeeded(text,plannerKind)&&text.length<=6000){
           const jobId="planner-tg-"+(Number.isInteger(msg.message_id)?String(msg.message_id):crypto.randomUUID());

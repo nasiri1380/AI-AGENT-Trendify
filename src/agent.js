@@ -198,7 +198,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
 
   const split = splitReply(raw);
   const learnRaw = split.learnRaw;
-  const reply = await autoFileize(env, chatId, split.reply, sentFiles);
+  const reply = await autoFileize(env, chatId, await checkExamInterval(env,split.reply), sentFiles);
   const finalReply = reply || (toolsUsed.length
     ? "مراحلی انجام شد ولی به جواب نهایی نرسیدم. بنویس «ادامه بده» تا از همین‌جا ادامه بدهم."
     : "جواب قابل‌فهمی نگرفتم. بنویس «ادامه بده» یا سؤالت را کوتاه‌تر بپرس.");

@@ -26,7 +26,7 @@ async function applyLearning(env, data, opts = {}) {
       stmts.push(env.DB.prepare("INSERT OR IGNORE INTO memories (content,created_at,category) VALUES (?,?,?)").bind(t,now,category));
       memSet.add(key);
       memRoom--;
-      summary.push(`حافظه: ${clip(t, 40)}`);
+      summary.push(opts.dryRun?`حافظه: ${t}`:"یک مورد به حافظه اضافه شد.");
     }
   }
   for (const id of (opts.dryRun||opts.approved?Array.isArray(data.delete_memories)?data.delete_memories:[]:[]).slice(0,5)) {

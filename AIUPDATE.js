@@ -279,6 +279,7 @@ export default {
       if(!isImageMsg&&!isFileMsg){
         const report=agendaIntent(text);
         if(report){await send(env,chatId,await agendaReport(env,report,text));return new Response("OK");}
+        if(examQuestion(text)){const reply=await handlePlannerRequest(env,chatId,text);if(reply){await send(env,chatId,reply);return new Response("OK")}}
         const plannerKind=plannerRequestType(text);
         if(plannerKind&&plannerAnalysisNeeded(text,plannerKind)&&text.length<=6000){
           const jobId="planner-tg-"+(Number.isInteger(msg.message_id)?String(msg.message_id):crypto.randomUUID());
@@ -578,7 +579,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
 
   const split = splitReply(raw);
   const learnRaw = split.learnRaw;
-  const reply = await autoFileize(env, chatId, split.reply, sentFiles);
+  const reply = await autoFileize(env, chatId, await checkExamInterval(env,split.reply), sentFiles);
   const finalReply = reply || (toolsUsed.length
     ? "مراحلی انجام شد ولی به جواب نهایی نرسیدم. بنویس «ادامه بده» تا از همین‌جا ادامه بدهم."
     : "جواب قابل‌فهمی نگرفتم. بنویس «ادامه بده» یا سؤالت را کوتاه‌تر بپرس.");
@@ -1538,6 +1539,7 @@ async function plannerAgentRun(env,chatId,text,kind,tz,{requestKey=null,previous
 
 async function handlePlannerRequest(env,chatId,text,{force=false,requestKey=null,modelTrace={},active=async()=>true}={}){
   if(!ownsJob(env,chatId))return force?"مدیر برنامه فقط برای مالک فعال است.":null;
+  if(examQuestion(text))return examCountdown(env,chatId,text);
   const normalized=normalizeReminderText(text),approve=normalized.match(/^(?:apply|تایید|تأیید|اجرا کن|reject|رد کن|رد)\s+([a-f0-9]{8})$/iu);
   if(approve)return plannerApproveOperations(env,chatId,approve[1],/^(?:reject|رد)/iu.test(normalized),active);
   const report=agendaIntent(text);if(report)return agendaReport(env,report,text);
@@ -1877,6 +1879,80 @@ async function toolPersonalPlanner(env,t,chatId){
 function isPlannerMutation(action){
   return ["set_timezone","set_recovery_buffer","create_events","create_routines","create_event","update_event","move_event","cancel_event","complete","plan_goal","create_reminder","cancel_reminder","create_routine","delete_routine"].includes(String(action||"").toLowerCase());
 }
+// Answer narrow, read-only countdowns using civil days in the planner timezone.
+function examQuestion(text){
+  const q=normalizeReminderText(text).replace(/[؟?!.]+$/,"").trim();
+  return /^(?:تا |چند روز (?:تا )?)(?:(?:اولین|نخستین|اول|نزدیک ترین) )?(?:امتحان|آزمون)(?:م|ام|مون| ها| هام| های من)?(?: (?:اول|بعدی|پیش رو|ترم|من|این ترم|مون|م))*(?: چند روز(?: دیگه)?)?(?: (?:مونده|مانده|باقی مونده|باقی مانده|وقت دارم|فاصله داریم|مانده است|باقیه|دارم))?$/u.test(q)&&q.includes("چند روز");
+}
+function examEntries(raw){
+  const text=safeJobText(raw,12000);
+  if(!/امتحان|آزمون/.test(text)||/فرضی|لغو شد|مثال فرض|نمونه برنامه/.test(text))return [];
+  const items=[];
+  function add(date,title="",time=""){
+    if(items.length>=48)return;
+    const key=plannerDateLiteral(date);
+    if(!key)return;
+    const clock=normalizeReminderText(time).match(/^([01]?\d|2[0-3]):([0-5]\d)/);
+    items.push({key,title:title.trim().slice(0,100),minute:clock?+clock[1]*60 + +clock[2]:null});
+  }
+  replyTables(text,(names,rows)=>{
+    const date=names.findIndex(n=>/^تاریخ/.test(n)),name=names.findIndex(n=>/^(?:نام درس|درس|عنوان|امتحان|نام امتحان|آزمون)$/.test(n)),time=names.findIndex(n=>/^(?:ساعت|زمان)/.test(n));
+    if(date>=0&&name>=0)for(const r of rows)add(r[date],r[name],r[time]);
+    return "";
+  });
+  if(!items.length){
+    const normalized=normalizeReminderText(text);
+    const dates=normalized.matchAll(/(?:^|[^\d])((?:14\d\d|20\d\d)[/-]\d{1,2}[/-]\d{1,2})(?!\d)/g);
+    let attempts=0;
+    for(const m of dates){
+      if(++attempts>48)break;
+      const prefix=normalized.slice(Math.max(0,m.index-100),m.index);
+      if(/(?:امروز|فردا|از تاریخ|تاریخ ثبت)\s*[:،]?\s*$/.test(prefix))continue;
+      if(!/امتحان|آزمون|درس|[:،•]/.test(prefix)&&!items.length)continue;
+      add(m[1]);
+    }
+  }
+  return items.sort((a,b)=>a.key.localeCompare(b.key)||(a.minute??0)-(b.minute??0));
+}
+function examDays(today,key){return (Date.parse(key+"T00:00:00Z")-Date.parse(today+"T00:00:00Z"))/86400000}
+function examDigits(s){return String(s).replace(/\d/g,d=>"۰۱۲۳۴۵۶۷۸۹"[d])}
+async function examCountdown(env,chatId,text){
+  if(!examQuestion(text)||!ownsJob(env,chatId))return null;
+  const tz=await plannerTimezone(env),now=Date.now(),today=plannerDateKey(now,tz);
+  const event=await env.DB.prepare("SELECT start_at,title FROM planner_events WHERE status='scheduled' AND end_at>? AND (title LIKE '%امتحان%' OR title LIKE '%آزمون%') AND title NOT LIKE '%مطالعه%' AND title NOT LIKE '%مرور%' AND title NOT LIKE '%آمادگی%' ORDER BY start_at LIMIT 1").bind(now).first();
+  const project=await activeProject(env,chatId),scope=project?chatId+"/p/"+project:String(chatId);
+  const history=(await env.DB.prepare("SELECT role,content FROM messages WHERE chat_id=? AND role IN ('user','assistant') AND (content LIKE '%امتحان%' OR content LIKE '%آزمون%') ORDER BY id DESC LIMIT 12").bind(scope).all()).results;
+  const sources=history.map(r=>({label:r.role==="user"?"پیام خودت":"گفت‌وگوی اخیر",content:r.content}));
+  if(!project){
+    const last=jobJSON(await getSetting(env,"planner_last_turn:"+chatId),null);
+    if(last?.answer)sources.push({label:"تحلیل قبلی",content:last.answer});
+    const memory=(await env.DB.prepare("SELECT content FROM memories WHERE content LIKE '%امتحان%' OR content LIKE '%آزمون%' ORDER BY id DESC LIMIT 12").all()).results;
+    for(const m of memory)sources.push({label:"حافظه",content:m.content});
+  }
+  const describe=(entry,label)=>{
+    const day=plannerCalendarDay(entry.key),days=examDays(today,entry.key);
+    const clock=entry.minute==null?"":"، ساعت "+examDigits(String(Math.floor(entry.minute/60)).padStart(2,"0")+":"+String(entry.minute%60).padStart(2,"0"));
+    return "طبق "+label+"، "+(days===0?"امتحان امروز است.":days===1?"امتحان فرداست.":examDigits(days)+" روز تا امتحان مانده است.")+"\n"+(entry.title?entry.title+"\n":"")+day.weekday_fa+"، "+examDigits(day.jalali)+clock;
+  };
+  const calendar=event?{key:plannerDateKey(event.start_at,tz),title:event.title}:null;
+  for(const s of sources){
+    const found=examEntries(s.content).find(e=>e.key>today||e.key===today&&(e.minute==null||plannerLocalDateTime(today,e.minute,tz)>=now));
+    if(!found)continue;
+    if(calendar&&calendar.key!==found.key)return describe(calendar,"تقویم")+"\n\n"+describe(found,s.label)+"\n\nتاریخ‌ها متفاوت‌اند. کدام برنامه ملاک است؟";
+    return calendar?describe(calendar,"تقویم"):describe(found,s.label);
+  }
+  return calendar?describe(calendar,"تقویم"):"تاریخ امتحان بعدی را پیدا نکردم. تاریخ یا برنامه امتحان‌ها را می‌فرستی؟";
+}
+async function checkExamInterval(env,text){
+  if(!text.includes("|")||!/(?:اولین|نخستین) (?:امتحان|آزمون)/.test(text)||text.includes(String.fromCharCode(96)))return text;
+  const first=examEntries(text)[0];
+  if(!first?.title)return text;
+  const days=examDays(plannerDateKey(Date.now(),await plannerTimezone(env)),first.key);
+  if(days<0)return text;
+  return text.replace(/((?:اولین|نخستین) (?:امتحان|آزمون)[^.!؟\n|]{0,130}?)(?:[۰-۹٠-٩0-9]+ روز (?:دیگر|دیگه|مانده|مونده))/gu,
+    (_,intro)=>intro+(days===0?"امروز":days===1?"فردا":examDigits(days)+" روز دیگر"));
+}
+
 async function runTool(env,t,chatId,context="chat"){
   const started=Date.now();const result=await runToolInner(env,t,chatId);
   const tool=String(t.tool||"unknown");
@@ -3027,7 +3103,7 @@ async function applyLearning(env, data, opts = {}) {
       stmts.push(env.DB.prepare("INSERT OR IGNORE INTO memories (content,created_at,category) VALUES (?,?,?)").bind(t,now,category));
       memSet.add(key);
       memRoom--;
-      summary.push(`حافظه: ${clip(t, 40)}`);
+      summary.push(opts.dryRun?`حافظه: ${t}`:"یک مورد به حافظه اضافه شد.");
     }
   }
   for (const id of (opts.dryRun||opts.approved?Array.isArray(data.delete_memories)?data.delete_memories:[]:[]).slice(0,5)) {
@@ -3968,7 +4044,7 @@ const buttons = (id, yes, no) => ({
 function readableReply(value,planner=false){
   const text=String(value).replace(/\r\n?/g,"\n");
   if(text.includes(String.fromCharCode(96)))return text;
-  const lines=text.split("\n").map(line=>{
+  const lines=replyTables(text,renderReplyTable).split("\n").map(line=>{
     if(!/[\u0600-\u06ff]/u.test(line))return line;
     if(/(?:^|:)[ \t]*[-•][ \t]+(?=\p{L})/u.test(line)&&
         /[ \t][-•][ \t]+\p{L}/u.test(line)){
@@ -3985,6 +4061,55 @@ function readableReply(value,planner=false){
     .replace(/^[•-][ \t]+([^:\n]{1,140}):[ \t]*([۰-۹٠-٩0-9]{4}\/[۰-۹٠-٩0-9]{1,2}\/[۰-۹٠-٩0-9]{1,2})[ \t]+([^:\n\d۰-۹٠-٩]{2,18}?)[ \t]+([۰-۹٠-٩0-9]{1,2}:[۰-۹٠-٩0-9]{2})[ \t]*[-–—][ \t]*([۰-۹٠-٩0-9]{1,2}:[۰-۹٠-٩0-9]{2})(?=[ \t]|$)/gmu,
       "\n• $1\n$3، $2\nساعت $4 تا $5\n")
     .replace(/(ساعت [^\n]{1,18} تا [^\n]{1,5})\n[ \t]+/g,"$1\n\n").replace(/\n{3,}/g,"\n\n").trim();
+}
+
+// Accept both multi-line Markdown and rows joined by spaces after copying.
+function replyTables(text,render){
+  const divider=/\|[ \t]*:?-{2,}:?[ \t]*\|(?:[ \t]*:?-{2,}:?[ \t]*\|){1,11}/g;
+  let output="",cursor=0;
+  for(const match of text.matchAll(divider)){
+    if(match.index<cursor)continue;
+    const count=match[0].split("|").length-2;
+    const before=text.slice(Math.max(cursor,match.index-1200),match.index);
+    const header=before.match(new RegExp("\\|(?:[^|\\n]{1,90}\\|){"+count+"}\\s*$"));
+    if(!header)continue;
+    const cells=line=>line.trim().slice(1,-1).split("|").map(x=>x.trim().replace(/^\*\*(.+)\*\*$/,"$1"));
+    const names=cells(header[0]);
+    if(names.some(x=>!x))continue;
+    const row=new RegExp("\\s*\\|(?:[^|\\n]{0,800}\\|){"+count+"}","y");
+    const rows=[];
+    let pos=match.index+match[0].length;
+    while(pos<text.length){
+      row.lastIndex=pos;
+      const item=row.exec(text);
+      if(!item)break;
+      rows.push(cells(item[0]));pos=row.lastIndex;
+    }
+    if(!rows.length)continue;
+    const start=match.index-header[0].length;
+    output+=text.slice(cursor,start).trimEnd()+"\n\n"+render(names,rows)+"\n\n";
+    cursor=pos;
+  }
+  return cursor?(output+text.slice(cursor).trimStart()).replace(/\n{3,}/g,"\n\n").trim():text;
+}
+function renderReplyTable(names,rows){
+  const title=names.findIndex(x=>/^(?:نام درس|درس|عنوان|امتحان|نام امتحان|آزمون)$/.test(x));
+  const day=names.findIndex(x=>/^روز( هفته)?$/.test(x));
+  const date=names.findIndex(x=>/^تاریخ( امتحان| آزمون)?$/.test(x));
+  const time=names.findIndex(x=>/^(ساعت|زمان)( امتحان| آزمون)?$/.test(x));
+  return rows.map((r,i)=>{
+    const fields=[],used=new Set();
+    if(title>=0&&date>=0&&r[title]&&r[date]){
+      fields.push("• "+r[title],[r[day],r[date]].filter(Boolean).join("، "));
+      if(r[time])fields.push("ساعت "+r[time].replace(/([۰-۹٠-٩0-9]:[۰-۹٠-٩0-9]{2})\s*[-–—]\s*(?=[۰-۹٠-٩0-9])/,"$1 تا "));
+      for(const j of [title,day,date,time])used.add(j);
+    }
+    names.forEach((name,j)=>{
+      if(used.has(j)||(/^(#|ردیف)$/.test(name)&&normalizeReminderText(r[j])===String(i+1)))return;
+      fields.push((fields.length?"":"• ")+name+" — "+(r[j]||"—"));
+    });
+    return fields.join("\n");
+  }).join("\n\n");
 }
 
 // ==================== بکاپ و بازگردانی با گیت‌هاب ====================

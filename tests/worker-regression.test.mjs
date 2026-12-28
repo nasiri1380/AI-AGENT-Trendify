@@ -1305,3 +1305,38 @@ test("ordinary prose respects paragraphs, code, subtraction and compact Persian 
   assert.equal(readableReply("خرید: - نان - شیر"),"خرید:\n• نان\n• شیر");
   for(const s of ["حاصل: ۱۲ - ۳ - ۲","متن\n\nبخش دوم","نمونه: "+String.fromCharCode(96)+"x - y"+String.fromCharCode(96)])assert.equal(readableReply(s),s);
 });
+
+test("flat and multiline exam tables become readable cards, preserving closing text and code",()=>{
+ const t=makeEnv(),format=t.context.readableReply;
+ for(const sep of [" ","\n"]){
+   const table=["| # | درس | تاریخ | روز | ساعت |","|---|------|-------|-----|------|",...Array.from({length:6},(_,i)=>"| "+(i+1)+" | درس "+(i+1)+" | ۱۴۰۵/۱۱/۰۶ | سه‌شنبه | ۲۰:۰۰ - ۲۱:۰۰ |")].join(sep);
+   const out=format("برنامه امتحانات:"+sep+table+sep+"پایان");
+   assert.doesNotMatch(out,/\|/);assert.equal(out.match(/ساعت ۲۰:۰۰ تا ۲۱:۰۰/g)?.length,6);
+   assert.match(out,/• درس 6\nسه‌شنبه، ۱۴۰۵\/۱۱\/۰۶\nساعت ۲۰:۰۰ تا ۲۱:۰۰\n\nپایان/);
+   assert.equal(format("\x60\x60\x60\n"+table+"\n\x60\x60\x60"),"\x60\x60\x60\n"+table+"\n\x60\x60\x60");
+ }
+ assert.match(format("| نام | قیمت |\n|---|---|\n| الف | ۱۰۰ |"),/نام — الف\nقیمت — ۱۰۰/);
+});
+test("exam follow-up uses previous chat table directly, no model, calendar write or queue",async()=>{
+ const t=makeEnv();await t.context.ensureSchema(t.env);t.tick(8*86400000);
+ t.env.WEBHOOK_SECRET="synthetic-secret";t.env.TIMEZONE="Asia/Tehran";
+ const table="برنامه امتحانات این ترم شما: | # | درس | تاریخ | روز | ساعت | |---|------|-------|-----|------| | ۱ | درس ب | ۱۴۰۵/۱۱/۱۱ | یکشنبه | ۰۸:۰۰ - ۱۰:۰۰ | | ۲ | درس الف | ۱۴۰۵/۱۱/۰۶ | سه‌شنبه | ۲۰:۰۰ - ۲۱:۰۰ | امروز ۷ دی است و ۳۰ روز مانده.";
+ assert.match(await t.context.checkExamInterval(t.env,table+" اولین امتحان (درس الف) ۶ بهمن است، یعنی ۳۰ روز دیگر!"),/یعنی ۲۹ روز دیگر/);
+ await t.context.saveMessage(t.env,"123","assistant",table);
+ const payload={update_id:817,message:{message_id:817,chat:{id:123},from:{id:123},text:"تا اولین امتحان چند روز مونده؟"}};
+ const req=new Request("https://worker.example/",{method:"POST",headers:{"content-type":"application/json","x-telegram-bot-api-secret-token":"synthetic-secret"},body:JSON.stringify(payload)});
+ const work=[];await t.context.__worker.fetch(req,t.env,{waitUntil(p){work.push(p)}});await Promise.all(work);
+ assert.equal(t.calls.filter(c=>c.text).length,1);assert.match(t.calls.at(-1).text,/گفت‌وگوی اخیر، ۲۹ روز.*\nدرس الف\nسه‌شنبه، ۱۴۰۵\/۱۱\/۰۶، ساعت ۲۰:۰۰/);
+ for(const name of ["planner_events","durable_jobs"])assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM "+name).get().n,0);
+});
+test("exam answers respect scope, use memory and surface conflicting calendar evidence",async()=>{
+ const t=makeEnv();await t.context.ensureSchema(t.env);t.tick(8*86400000);
+ const ask=()=>t.context.handlePlannerRequest(t.env,"123","چند روز تا اولین امتحان مونده؟");
+ await t.context.saveMessage(t.env,"987","user","امتحان ۱۴۰۵/۱۰/۱۰");
+ assert.match(await ask(),/پیدا نکردم/);
+ t.sql.prepare("INSERT INTO memories(content,created_at) VALUES (?,?)").run("برنامه امتحانات درس اول: ۱۴۰۵/۱۱/۰۶",t.now());
+ assert.match(await ask(),/حافظه، ۲۹ روز/);
+ t.sql.prepare("INSERT INTO planner_events(id,title,start_at,end_at,created_at,updated_at) VALUES (?,?,?,?,?,?)").run("exam","امتحان الف",t.now()+86400000,t.now()+90000000,t.now(),t.now());
+ assert.match(await ask(),/تاریخ‌ها متفاوت/);
+ assert.equal(t.context.examQuestion("امتحان دارم چند روز مرخصی ثبت کن"),false);
+});
