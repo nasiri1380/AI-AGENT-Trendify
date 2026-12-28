@@ -1286,3 +1286,22 @@ test("budget command and chat work via real Worker entry with a simulated provid
  await ask("/budget set 0 0 0 0 0 0");
  assert.match(await ask("سلام"),/budget/);assert.equal(invoked,1);
 });
+
+test("flat Persian schedule is separated before Telegram delivery without writing events",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);
+  const items=Array.from({length:6},(_,i)=>"- درس "+(i+1)+": ۱۴۰۵/۱۱/۱۱ یکشنبه ۰۸:۰۰-۱۰:۰۰");
+  t.context.callAI=async()=>JSON.stringify({type:"answer",answer:"برنامه آزمون شما ثبت شد. مطابق verified_dates است. خلاصه: "+items.join(" ")+"  پایان گزارش."});
+  const reply=await t.context.handlePlannerRequest(t.env,"123","برنامه فردا را تحلیل کن");
+  await t.context.send(t.env,"123",reply);
+  const body=t.calls.at(-1).text;
+  assert.equal(body.match(/^• درس /gm)?.length,6);
+  assert.equal(body.match(/^یکشنبه، ۱۴۰۵\/۱۱\/۱۱\nساعت ۰۸:۰۰ تا ۱۰:۰۰/gm)?.length,6);
+  assert.match(body,/\n\nپایان گزارش/);
+  assert.doesNotMatch(body,/verified_dates|ثبت شد/);
+  assert.equal(t.sql.prepare("SELECT count(*) n FROM planner_events").get().n,0);
+});
+test("ordinary prose respects paragraphs, code, subtraction and compact Persian lists",()=>{
+  const {readableReply}=makeEnv().context;
+  assert.equal(readableReply("خرید: - نان - شیر"),"خرید:\n• نان\n• شیر");
+  for(const s of ["حاصل: ۱۲ - ۳ - ۲","متن\n\nبخش دوم","نمونه: "+String.fromCharCode(96)+"x - y"+String.fromCharCode(96)])assert.equal(readableReply(s),s);
+});

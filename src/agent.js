@@ -241,7 +241,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
   let out = (died ? "ℹ️ دفعه‌ی قبل کار وسط راه قطع شده بود (محدودیت زمان یا منابع ورکر). ادامه می‌دهم.\n\n" : "") +
     (modelLabel && (await getSetting(env,"show_model").catch(()=>null))!=="0" ? `🤖 مدل پاسخ‌گو: ${modelLabel}\n` : "") +
     (trace.didFallback ? "↩️ (از مسیر پشتیبان استفاده شد)\n" : "") +
-    "\n" + finalReply + proposal;
+    "\n" + readableReply(finalReply) + proposal;
   if (applied.summary.length && showLearn !== "0") out += `\n\n🧠 ${applied.summary.join(" · ")}`;
   if(!markup&&!isSystem&&!file&&!image&&!voice&&/نمی[‌ ]?توانم|نمی[‌ ]?تونم|ابزار.*ندارم|قابلیت.*ندارم|پشتیبانی نمی/.test(finalReply)){
     await repairCount(env,"assistant","gap");
