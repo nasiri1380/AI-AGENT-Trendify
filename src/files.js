@@ -170,8 +170,8 @@ function extractFence(seg) {
 async function sendBinaryDocument(env,chatId,name,bytes,mimeType="application/pdf",caption=""){
   const form=new FormData();form.append("chat_id",String(chatId));if(caption)form.append("caption",String(caption).slice(0,1000));
   form.append("document",new Blob([bytes],{type:mimeType}),name);
-  const res=await fetch("https://api.telegram.org/bot"+env.TELEGRAM_TOKEN+"/sendDocument",{method:"POST",body:form});
-  const j=await res.json().catch(()=>null);return !!(j&&j.ok);
+  const res=await fetch("https://api.telegram.org/bot"+env.TELEGRAM_TOKEN+"/sendDocument",{method:"POST",body:form,redirect:"error",signal:AbortSignal.timeout(18000)});
+  const j=await res.json().catch(()=>null);return !!(res.ok&&j&&j.ok);
 }
 
 async function sendDocument(env, chatId, name, content, caption) {

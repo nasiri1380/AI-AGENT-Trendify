@@ -40,11 +40,12 @@ function showExamSchedule(rows){
 async function examStorageKey(env,chat){
   return "exam_schedule:"+JSON.stringify([String(chat),await activeProject(env,chat)]);
 }
-async function storedExams(env,chat){
-  const k=await examStorageKey(env,chat);
+async function storedExams(env,chat,pinned){
+  const project=pinned??await activeProject(env,chat);
+  const k="exam_schedule:"+JSON.stringify([String(chat),project]);
   const data=jobJSON(await getSetting(env,k),null);
   if(Array.isArray(data?.rows))return data.rows;
-  if(await activeProject(env,chat))return [];
+  if(project)return [];
   // Only recover explicit owner instructions, never an assistant's guessed dates.
   const prior=await env.DB.prepare("SELECT prompt AS body,created_at FROM durable_jobs WHERE chat_id=? AND id LIKE 'planner-tg-%' AND (prompt LIKE '%امتحان%' OR prompt LIKE '%آزمون%') UNION ALL SELECT content,created_at FROM messages WHERE chat_id=? AND role='user' AND (content LIKE '%امتحان%' OR content LIKE '%آزمون%') ORDER BY created_at DESC LIMIT 20").bind(String(chat),String(chat)).all();
   for(const r of prior.results){

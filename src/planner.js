@@ -924,9 +924,14 @@ function plannerPdfWrap(value,size,max=505){
 function buildPlannerPdf(rows,bounds,tz){
   const pages=[];let content="",y=0;
   const text=(value,size,color="0.12 0.20 0.30")=>{const g=plannerPdfGlyphs(value);const width=g.width*size/1000;content+=color+" rg BT /F1 "+size+" Tf 1 0 0 1 "+Math.max(40,555-width).toFixed(2)+" "+y+" Tm <"+g.hex+"> Tj ET\n";y-=size+6};
-  const page=()=>{if(content)pages.push(content);content="0.12 0.20 0.30 rg 40 793 515 6 re f\n";y=762;text("برنامه شخصی",22);text("از "+plannerFormatDate(bounds.start,tz),11);text("تا "+plannerFormatDate(bounds.end-60000,tz),11);text("تعداد فعالیت‌ها: "+rows.length+"  |  "+tz,10);if(bounds.filterLabel)for(const line of plannerPdfWrap(bounds.filterLabel,10))text(line,10);y-=12;};
+  const page=()=>{if(content)pages.push(content);content="0.12 0.20 0.30 rg 40 793 515 6 re f\n";y=762;if(bounds.report){text("گزارش پژوهش",20);y-=12;return}text("برنامه شخصی",22);text("از "+plannerFormatDate(bounds.start,tz),11);text("تا "+plannerFormatDate(bounds.end-60000,tz),11);text("تعداد فعالیت‌ها: "+rows.length+"  |  "+tz,10);if(bounds.filterLabel)for(const line of plannerPdfWrap(bounds.filterLabel,10))text(line,10);y-=12;};
   page();
-  if(!rows.length)text("در این بازه برنامه‌ای ثبت نشده است.",13);
+  if(bounds.report){
+    for(const paragraph of bounds.report.split("\n")){
+      for(const line of plannerPdfWrap(paragraph,12)){if(y<60)page();text(line,12)}
+      y-=6;
+    }
+  }else if(!rows.length)text("در این بازه برنامه‌ای ثبت نشده است.",13);
   for(const r of rows){
     const range=plannerFormatDate(r.start_at,tz)+" تا "+plannerFormatDate(r.end_at,tz),title=plannerPdfWrap(r.title,13),notes=plannerPdfWrap((PLANNER_STATUS[agendaStatus(r)]||r.status)+(r.projected?" | تکرار ثابت":"")+(r.notes?" | "+r.notes:""),10);
     const height=17+title.length*19+notes.length*16+20;

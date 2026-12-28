@@ -1615,3 +1615,248 @@ test("actual provider packing preserves selected reply with older history and co
   }
   assert.ok(calls[1].messages[0].content.length<calls[0].messages[0].content.length);
 });
+
+async function flowFixture(steps,request="کار من"){
+  const t=makeEnv(),{context:c,env,sql}=t;
+  env.VAULT_KEY="test fixture";
+  const batch=env.DB.batch;
+  env.DB.batch=async stmts=>{
+    sql.exec("BEGIN");try{const results=await batch(stmts);sql.exec("COMMIT");return results}
+    catch(e){sql.exec("ROLLBACK");throw e}
+  };
+  await c.ensureSchema(env);
+  const started=await c.startFlow(env,"123",request,{steps});
+  assert.match(started.text,/در صف/);
+  const row=()=>sql.prepare("SELECT * FROM flows").get();
+  const data=async()=>JSON.parse(await c.decryptSecret(env,row().data));
+  const run=()=>c.tickFlow(env,"123");
+  const approve=()=>c.flowCommand(env,"123","approve "+row().id+" "+row().rev);
+  return {...t,c,run,row,data,approve};
+}
+test("flow checks dependencies, project isolation, injected approval, and unsafe URLs",async()=>{
+  const {c}=await flowFixture([{tool:"clock",id:"a",ok:true}]);
+  for(const s of [{tool:"run_code"},{tool:"clock",after:["b"]},{tool:"clock",args:{override:true}},
+    {tool:"read_url",args:{url:"http://localhost"}},{tool:"forget",args:{id:0}}]){
+    assert.throws(()=>c.flowPlan([{...s,id:"a"}],{steps:[]}));
+  }
+  assert.throws(()=>c.flowPlan([{id:"a",tool:"memory"}],{steps:[],project:"B"}));
+  assert.equal(c.flowPlan([{id:"a",tool:"clock",ok:true,approved:true}],{steps:[]})[0].ok,undefined);
+});
+test("atomic reminder receipt survives interruption between write and checkpoint",async()=>{
+  const t=await flowFixture([{tool:"remind",id:"a",args:{title:"demo",at:"2027-01-03T10:00:00+03:30"}}]);
+  await t.run();assert.equal(t.row().status,"waiting_approval");
+  const rev=t.row().rev;
+  await t.c.flowCommand(t.env,"444","approve "+t.row().id+" "+rev);
+  assert.equal(t.row().status,"waiting_approval");
+  await t.approve();
+  const before=t.row().data;
+  await t.run();
+  assert.equal(select(t.sql).length,1);assert.equal((await t.data()).steps[0].ok,true);
+  t.sql.prepare("UPDATE flows SET data=?,status='running',due=?,lease='lost'").run(before,t.now()-1);
+  await t.run();
+  assert.equal(select(t.sql).length,1);assert.equal((await t.data()).steps[0].ok,true);
+  await t.c.flowCommand(t.env,"123","approve "+t.row().id+" "+rev);
+  assert.equal(t.row().status,"pending");
+});
+test("lost lease rolls back a write; cancellation prevents resumption",async()=>{
+  const t=await flowFixture([{id:"a",tool:"remember",args:{content:"quiet coffee"}}]);
+  const step=(await t.data()).steps[0];
+  await assert.rejects(t.c.commitStep({env:t.env,step,key:"test",id:t.row().id,lease:"expired"},t.c.checkedStep(step)));
+  assert.equal(t.sql.prepare("SELECT count(*) n FROM memories").get().n,0);
+  await t.c.flowCommand(t.env,"123","cancel "+t.row().id);
+  await t.run();assert.equal(t.row().status,"cancelled");
+});
+test("memory provenance, conflict, structured filter, correction and expiration",async()=>{
+  const t=await flowFixture([{id:"a",tool:"remember",args:{content:"قهوه تلخ",key:"drink",confidence:90,category:"preference"}},
+    {id:"b",tool:"remember",args:{content:"شیر",key:"drink"}},{id:"c",tool:"correct",args:{id:1,content:"چای سبز",days:1}},
+    {id:"d",tool:"memory",args:{category:"preference"},after:["a"]}]);
+  await t.run();await t.approve();await t.run();
+  const meta=t.sql.prepare("SELECT * FROM fact_meta").get();
+  assert.equal(meta.confidence,90);assert.equal(meta.source,t.row().id+"-a");
+  await t.run();await t.approve();await t.run();
+  assert.equal((await t.data()).steps[1].error,"conflict");
+  await t.run();await t.approve();await t.run();
+  assert.equal(t.sql.prepare("SELECT content FROM memories").get().content,"چای سبز");
+  t.tick(86400001);await t.run();
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM fact_meta").get().n,0);
+});
+test("parallel safe reads, clarification and model replanning use actual receipts",async()=>{
+  const t=await flowFixture([{id:"a",tool:"clock"},{id:"b",tool:"reminders"}]);
+  assert.ok(!t.row().data.includes("کار من"));
+  await t.run();
+  assert.ok((await t.data()).steps.every(s=>s.ok));
+  const replies=[{question:"کدام مورد؟"},{steps:[{tool:"clock",id:"c",after:["a"]}]},{complete:true,answer:"تمام شد"}];
+  t.c.callAI=async(e,m)=>{assert.match(m[1].content,/"ok":true/);return JSON.stringify(replies.shift())};
+  await t.run();assert.equal(t.row().status,"waiting_input");
+  await t.c.flowCommand(t.env,"123","answer "+t.row().id+" اولی");
+  await t.run();await t.run();await t.run();assert.equal(t.row().status,"completed");
+  assert.equal((await t.data()).steps.length,3);
+});
+test("failed search retries once, skips dependent writes, blocks false completion",async()=>{
+  const t=await flowFixture([{id:"a",tool:"web_search",args:{query:"camera"}},{id:"b",tool:"remember",args:{content:"fake"},after:["a"]}],"search camera");
+  t.c.toolWebSearch=async()=>"⚠️ no results";
+  await t.run();assert.equal(t.row().status,"recoverable");t.tick(31000);await t.run();
+  t.c.callAI=async()=>JSON.stringify({complete:true,answer:"ذخیره شد"});
+  await t.run();
+  assert.equal((await t.data()).steps[0].attempts,2);assert.equal(t.row().status,"failed");
+  assert.doesNotMatch(t.calls.at(-1).text,/ذخیره شد/);
+});
+test("gateway normalizes SSE, tool calls, Anthropic and explicit provider selection",async()=>{
+  const {context:c,env}=makeEnv();await c.ensureSchema(env);
+  const stream='data: {"choices":[{"delta":{"content":"yes"}}]}\n';
+  assert.throws(()=>c.normalizedCompletion(stream));
+  assert.equal(c.normalizedCompletion(stream+'data: {"choices":[{"finish_reason":"stop"}]}').choices[0].message.content,"yes");
+  assert.equal(c.nativeRequest([{function:{name:"unknown",arguments:"{}"}}]),null);
+  assert.equal(c.parseToolCall(c.nativeRequest([{function:{name:"workflow",arguments:'{"steps":[]}'}}])).tool,"workflow");
+  Object.assign(env,{AI_ROUTES:'{"default":["anthropic"]}',ANTHROPIC_API_KEY:"fake",ANTHROPIC_MODEL:"test"});
+  const calls=[];
+  c.fetch=async(url,o)=>{calls.push(JSON.parse(o.body));return Response.json({content:[{type:"text",text:"answer"}],stop_reason:"end_turn",usage:{input_tokens:4,output_tokens:1}})};
+  const trace={};
+  assert.equal(await c.callAI(env,[{role:"system",content:"rules"},{role:"user",content:"hi"}],{trace}),"answer");
+  assert.equal(trace.usage.total_tokens,5);assert.equal(calls[0].system,"rules");
+  env.AI_DAILY_MICRO_USD="1";env.AI_MICRO_USD_PER_1K='{"anthropic/test":[1000,1000]}';
+  assert.match(await c.callAI(env,[{role:"user",content:"hi"}]),/budget/);
+  assert.equal(calls.length,1);
+});
+test("natural compound Telegram turn starts durable plan and preserves quoted data",async()=>{
+  const {context:c,env,sql}=makeEnv();env.VAULT_KEY="fixture";await c.ensureSchema(env);
+  const request="قیمت دوربین را بررسی کن و فردا یادم بنداز";
+  let calls=0;
+  c.callAI=async(e,m)=>{
+    calls++;assert.match(m[0].content,/workflow/);assert.match(m.at(-1).content,/دوربین قرمز/);
+    return '###TOOL### {"tool":"workflow","steps":[{"id":"a","tool":"web_search","args":{"query":"دوربین"}}]}';
+  };
+  const out=await c.agentTurn(env,"123",request,{reference:{original:"دوربین قرمز"}});
+  assert.equal(calls,1);assert.match(out.text,/در صف/);
+  const row=sql.prepare("SELECT * FROM flows").get();
+  assert.match(JSON.parse(await c.decryptSecret(env,row.data)).reference,/دوربین قرمز/);
+  await c.tickFlow(env,"123");
+  assert.equal(sql.prepare("SELECT status FROM flows").get().status,"waiting_approval");
+});
+test("approved task creation checks conflicts and rejects duplicate plans",async()=>{
+  const s={id:"a",tool:"schedule",args:{title:"meeting",minutes:60,at:"2027-01-03T10:00:00+03:30"}};
+  const t=await flowFixture([s,{...s,id:"b",args:{...s.args,title:"overlap"}}]);
+  await t.run();await t.approve();await t.run();
+  assert.equal((await t.data()).steps[0].ok,true);
+  const f=await t.data();assert.throws(()=>t.c.flowPlan([{...s,id:"c"}],f));
+  await t.run();await t.approve();await t.run();
+  assert.equal((await t.data()).steps[1].error,"conflict");
+  assert.equal(t.sql.prepare("SELECT COUNT(*) n FROM planner_events").get().n,1);
+});
+test("flow expires approvals and rejects stale reminder revisions",async()=>{
+  const t=await flowFixture([{tool:"cancel_reminder",id:"a",args:{id:"event"}}]);
+  t.sql.prepare("INSERT INTO planner_reminders(id,chat_id,title,remind_at,created_at) VALUES('event','123','demo',?,?)").run(t.now()+60000,t.now());
+  await t.run();t.tick(1800001);await t.approve();await t.run();
+  assert.equal(t.row().status,"failed");assert.equal(select(t.sql).length,1);
+});
+test("simple greeting takes one model call with no tools or workflow",async()=>{
+  const {context:c,env,sql}=makeEnv();env.VAULT_KEY="fixture";await c.ensureSchema(env);
+  let count=0;c.callAI=async(e,m)=>{count++;assert.doesNotMatch(m[0].content,/list_tools|flowCatalog/);return "سلام!"};
+  const out=await c.agentTurn(env,"123","سلام");assert.match(out.text,/سلام/);assert.equal(count,1);
+  assert.equal(sql.prepare("SELECT count(*) n FROM flows").get().n,0);
+});
+test("V2 routes mixed goals before calendar and web and keeps exact commands",()=>{
+  const {context:c}=makeEnv();
+  assert.equal(c.coreRoute("قیمت دوربین را تحقیق کن و فردا یادم بنداز"),"plan");
+  assert.equal(c.coreRoute("برنامه امتحاناتم را بررسی کن و وقت خالی برای مطالعه پیدا کن"),"plan");
+  assert.equal(c.coreRoute("تا اولین امتحان چند روز مونده؟"),"calendar");
+  assert.equal(c.coreRoute("/search link"),"explicit");
+  assert.equal(c.coreRoute("سلام"),"model");
+});
+test("V2 initial clarification survives until an owner reply, preserving the original goal",async()=>{
+  const {context:c,env,sql}=makeEnv();env.VAULT_KEY="fixture";env.TELEGRAM_TOKEN="345:test";await c.ensureSchema(env);
+  const request="قیمت لپ تاپ را تحقیق کن و فردا یادم بنداز";
+  c.callAI=async()=>JSON.stringify({question:"کدام مدل؟"});
+  const out=await c.agentTurn(env,"123",request);
+  assert.match(out.text,/کدام مدل/);
+  const msg={chat:{id:123},reply_to_message:{chat:{id:123},from:{is_bot:true,id:345},text:out.text}};
+  assert.equal(await c.answerByReply(env,"123",msg,"Vivobook"),true);
+  c.callAI=async(e,m)=>{
+    assert.match(m[1].content,/Vivobook/);assert.match(m[1].content,/یادم بنداز/);
+    return JSON.stringify({steps:[{id:"a",tool:"research",args:{query:"Vivobook"}}]});
+  };
+  await c.tickFlow(env,"123");
+  const f=JSON.parse(await c.decryptSecret(env,sql.prepare("SELECT data FROM flows").get().data));
+  assert.equal(f.steps[0].tool,"research");assert.equal(f.request,request);
+  assert.equal(await c.answerByReply(env,"123",msg,"again"),false);
+});
+test("V2 real source is necessary and a missing reminder cannot be declared complete",async()=>{
+  const t=await flowFixture([{tool:"web_search",args:{query:"camera"},id:"a"}],"search camera and remind me tomorrow");
+  t.c.toolWebSearch=async()=>"Camera\nURL: https://example.com/a\n120 USD";
+  t.c.callAI=async()=>JSON.stringify({answer:"انجام شد",complete:true});
+  await t.run();await t.run();await t.run();await t.run();
+  assert.equal(t.row().status,"failed");assert.match((await t.data()).answer,/یادآور/);
+});
+test("V2 report is a validated PDF and ambiguous uploads are never repeated",async()=>{
+  for(const ok of [true,false]){
+    const t=await flowFixture([{id:"a",tool:"clock"}],"گزارش را به صورت PDF بساز");
+    let uploads=0;
+    t.c.callAI=async()=>JSON.stringify({answer:"گزارش نمونه",complete:true});
+    t.c.sendBinaryDocument=async(e,chat,name,buf)=>{
+      uploads++;assert.match(new TextDecoder().decode(buf),/^%PDF/);return ok;
+    };
+    await t.run();await t.run();assert.equal(t.row().status,"delivering");
+    await t.run();assert.equal(t.row().status,ok?"completed":"failed");
+    t.sql.exec("UPDATE flows SET status='delivering',due=0");await t.run();assert.equal(uploads,1);
+  }
+});
+test("V2 independent verification rejects unsupported evidence and limits revisions",async()=>{
+  const t=await flowFixture([{id:"a",tool:"web_search",args:{query:"camera"}}],"search camera");
+  t.c.toolWebSearch=async()=>"Camera\nURL: https://example.com/a\n120 USD";
+  t.c.callAI=async()=>JSON.stringify({answer:"1 USD",complete:true});
+  t.c.verifyEvidence=async()=>[];
+  await t.run();await t.run();await t.run();
+  assert.equal(t.row().status,"failed");assert.doesNotMatch(t.calls.at(-1).text,/1 USD/);
+});
+test("V2 pause blocks work, revision locks controls, and resume restarts only pending steps",async()=>{
+  const t=await flowFixture([{id:"a",tool:"clock"}]),id=t.row().id;
+  await t.c.flowCommand(t.env,"123","pause "+id+" 0");await t.run();
+  assert.equal(t.row().status,"paused");assert.equal((await t.data()).steps[0].attempts,0);
+  await t.c.flowCommand(t.env,"123","cancel "+id+" 0");assert.equal(t.row().status,"paused");
+  await t.c.flowCommand(t.env,"123","resume "+id);await t.run();
+  assert.equal((await t.data()).steps[0].ok,true);
+});
+test("V2 captured project and exam schedule do not change with later project selection",async()=>{
+  const t=await flowFixture([{id:"e",tool:"exams"},{id:"s",tool:"availability",args:{days:2}}],"امتحانات و وقت خالی");
+  await t.c.setSetting(t.env,'exam_schedule:["123",""]',JSON.stringify({rows:[{title:"درس",key:"2027-01-26",minute:600,end:660}]}));
+  await t.c.setSetting(t.env,"project:123","new");
+  await t.run();const f=await t.data();
+  assert.match(f.steps[0].data,/درس/);assert.match(f.steps[1].data,/free/);
+});
+test("V2 multi-source results, authorization and confirmed reminder converge",async()=>{
+  const t=await flowFixture([{id:"a",tool:"research",args:{query:"camera"}},{id:"b",tool:"remind",after:["a"],args:{title:"camera",at:"2027-01-03T10:00:00+03:30"}}],"search camera and remind me tomorrow");
+  t.c.webCollect=async()=>({rows:[{title:"Camera",url:"https://example.com/c",text:"100",source:"sample"}]});
+  t.c.callAI=async()=>JSON.stringify({answer:"100",complete:true});t.c.verifyEvidence=async(e,x)=>x;
+  await t.run();await t.run();assert.equal(t.row().status,"waiting_approval");assert.equal(select(t.sql).length,0);
+  await t.approve();await t.run();await t.run();
+  assert.equal(t.row().status,"completed");assert.equal(select(t.sql).length,1);
+  assert.match(t.calls.at(-1).text,/example.com/);
+});
+test("V2 webhook through cron requests consent, records one reminder and verifies the final message",async()=>{
+  const {context:c,env,sql,calls}=makeEnv();env.VAULT_KEY="fixture";env.WEBHOOK_SECRET="fixture";
+  const request="قیمت لپ تاپ ASUS Vivobook X1504 را در ایران جستجو کن و فردا ساعت ۱۰ صبح یادم بنداز قیمت رو بررسی کنم";
+  const plan={tool:"workflow",goal:"تحقیق و یادآوری",steps:[{id:"a",tool:"research",args:{query:"قیمت لپ تاپ ASUS Vivobook X1504 در ایران"},after:[]},{id:"b",tool:"remind",args:{title:"بررسی قیمت لپ‌تاپ ASUS Vivobook X1504",at:"2026-12-21T10:00:00+03:30"},after:[]}]};
+  c.callAI=async(e,m,o)=>JSON.stringify(o.task_kind==="planning"?plan:o.reviewOf!==undefined||m[0].content.includes("fact checker")?{keep:[0]}:{answer:"قیمت نمونه ۱۰۰",complete:true});
+  c.webCollect=async()=>({rows:[{title:"لپ تاپ",url:"https://example.com/a",text:"قیمت نمونه ۱۰۰",source:"sample"}]});
+  const run=async payload=>{
+    const work=[],ctx={waitUntil(p){work.push(p)}};
+    if(payload)await c.__worker.fetch(new Request("https://worker.example/",{method:"POST",headers:{"content-type":"application/json","x-telegram-bot-api-secret-token":"fixture"},body:JSON.stringify(payload)}),env,ctx);
+    else await c.runFlowWindow(c.usageScope(env),"123");
+    await Promise.all(work);
+  };
+  await run({update_id:41,message:{message_id:41,chat:{id:123},from:{id:123},text:request}});
+  await run();assert.equal(select(sql).length,0);
+  const data=calls.at(-1).reply_markup.inline_keyboard[0][0].callback_data;
+  assert.match(data,/^flowok:/);
+  const cq={update_id:42,callback_query:{id:"a",from:{id:123},message:{chat:{id:123},message_id:44},data}};
+  await run(cq);await run(cq);await run();
+  assert.equal(select(sql).length,1);assert.equal(sql.prepare("SELECT status FROM flows").get().status,"completed");
+  assert.match(calls.at(-1).text,/example.com/);
+});
+test("V2 private-off goal cannot ask for memory or old file via nested plan",async()=>{
+  const {context:c}=makeEnv(),contract=c.goalContract("بدون استفاده از حافظه تحقیق کن و سپس گزارش بده");
+  assert.equal(contract.privateOff,true);
+  for(const tool of ["read_file","memory","agenda","history"]){
+    assert.throws(()=>c.flowPlan([{id:"a",tool,args:tool==="history"?{query:"x"}:{}}],{steps:[],contract}));
+  }
+});

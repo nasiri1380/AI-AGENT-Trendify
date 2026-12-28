@@ -94,7 +94,7 @@ function lexicalRecall(query,record,terms=recallTokens(query)){
 }
 async function recallCandidates(env,chatId,{saved=true,history=true,includeRecent=false}={}){
   const groups=await Promise.all([
-    saved?env.DB.prepare("SELECT m.id,m.content,m.category,m.created_at,v.fingerprint,v.vector FROM memories m LEFT JOIN memory_vectors v ON v.kind='memory' AND v.ref_id=m.id AND v.model=? ORDER BY m.id DESC LIMIT ?").bind(RECALL_MODEL,MAX_MEMORIES).all():{results:[]},
+    saved?env.DB.prepare("SELECT m.id,m.content,m.category,m.created_at,v.fingerprint,v.vector FROM memories m LEFT JOIN memory_vectors v ON v.kind='memory' AND v.ref_id=m.id AND v.model=? WHERE NOT EXISTS(SELECT 1 FROM fact_meta p WHERE p.id=m.id AND p.expires<=?) ORDER BY m.id DESC LIMIT ?").bind(RECALL_MODEL,Date.now(),MAX_MEMORIES).all():{results:[]},
     history?env.DB.prepare("SELECT m.id,m.role,m.content,m.created_at,v.fingerprint,v.vector FROM messages m LEFT JOIN memory_vectors v ON v.kind='message' AND v.ref_id=m.id AND v.model=? WHERE m.chat_id=? AND m.id NOT IN (SELECT id FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT ?) ORDER BY m.id DESC LIMIT ?").bind(RECALL_MODEL,chatId,chatId,includeRecent?0:HISTORY_LIMIT,KEEP_MESSAGES).all():{results:[]},
     history?env.DB.prepare("SELECT a.source_id AS id,a.role,a.excerpt AS content,a.created_at,v.fingerprint,v.vector FROM memory_archive a LEFT JOIN memory_vectors v ON v.kind='archive' AND v.ref_id=a.source_id AND v.model=? WHERE a.chat_id=? ORDER BY a.source_id DESC LIMIT ?").bind(RECALL_MODEL,chatId,RECALL_ARCHIVE_LIMIT).all():{results:[]}
   ]);

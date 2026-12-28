@@ -74,6 +74,7 @@ export default {
       }
 
       if(msg.reply_to_message?.chat?.id!=null&&String(msg.reply_to_message.chat.id)!==chatId)delete msg.reply_to_message;
+      if(msg.text&&await answerByReply(env,chatId,msg,msg.text.trim()))return new Response("OK");
       const reference=telegramReference(msg,env);
       let text = String(msg.text || msg.caption || "").trim();
       if(reference&&/^\/read(?:@\w+)?(?:\s|$)/i.test(text)&&!text.includes("://")){
@@ -83,7 +84,7 @@ export default {
       ctx.waitUntil(typing(env, chatId));
       if(!isVoiceMsg&&!isFileMsg&&!isImageMsg&&await budgetCommand(env,chatId,text))return new Response('OK');
       if(!isVoiceMsg&&!isFileMsg&&!isImageMsg&&await repairCommand(env,chatId,text))return new Response("OK");
-      if((!isVoiceMsg||msg.audio&&/^\/saveaudio(?:\s|$)/i.test(text))&&await assistantRoute(env,chatId,msg,text,reference))return new Response("OK");
+      if(coreRoute(text)!=="plan"&&(!isVoiceMsg||msg.audio&&/^\/saveaudio(?:\s|$)/i.test(text))&&await assistantRoute(env,chatId,msg,text,reference))return new Response("OK");
       let voiceCfg=null;
       if(isVoiceMsg){
         voiceCfg=await getVoiceConfig(env);
@@ -94,6 +95,7 @@ export default {
         await send(env,chatId,"🎙 متن تشخیص داده‌شده:\n"+text);
       }
 
+      const route=coreRoute(text,{reference,media:isImageMsg||isFileMsg});
       if(reference&&(isVoiceMsg||isImageMsg||isFileMsg||!text.startsWith("/")||/^\/(?:plan|planner)(?:@\w+)?\s+\S/i.test(text))){
         if(!isVoiceMsg&&!isImageMsg&&!isFileMsg)text=text.replace(/^\/(?:plan|planner)(?:@\w+)?\s+/i,"");
         const out=await replyTurn(env,msg,chatId,text,reference,claimedUpdateId,isVoiceMsg);
@@ -106,7 +108,7 @@ export default {
       if(!isImageMsg&&!isFileMsg&&!isVoiceMsg){
         const mode=replyMode(msg,env);
         if(["search","read"].includes(mode)&&!text.startsWith("/"))text="/"+mode+" "+text;
-        if((!mode||mode==="search"||mode==="read")&&webRequest(text)){
+        if((!mode||mode==="search"||mode==="read")&&(route==="plan"||route==="research"||route==="explicit"&&webRequest(text))){
           if(claimedUpdateId!==null&&env.VAULT_KEY){
             await enqueueTurn(env,chatId,claimedUpdateId,text);
             await drainInbox(env,chatId).catch(()=>console.error("web deferred"));
@@ -132,7 +134,7 @@ export default {
 
       // Explicit relative reminder requests have a deterministic path; an LLM must
       // not be able to silently skip registration or hallucinate a tool outage.
-      if (!isImageMsg && !isFileMsg) {
+      if (!isImageMsg && !isFileMsg && route!=="plan") {
         const reminder = parseRelativeReminderRequest(text);
         if (reminder) {
           const key = Number.isInteger(msg.message_id) ? "message:"+msg.message_id :
@@ -149,7 +151,7 @@ export default {
         }
       }
 
-      if(!isImageMsg&&!isFileMsg){
+      if(!isImageMsg&&!isFileMsg&&route!=="plan"){
         const report=agendaIntent(text);
         if(report){await send(env,chatId,await agendaReport(env,report,text));return new Response("OK");}
         if(examScheduleIntent(text)||examQuestion(text)){const reply=await handlePlannerRequest(env,chatId,text);if(reply){await send(env,chatId,reply);return new Response("OK")}}
@@ -228,7 +230,7 @@ export default {
           // Each cron tick can advance one fenced, checkpointed stage. Independent of reminder delivery.
           if(env.OWNER_ID){
             await ensureSchema(env);
-            const background=await Promise.allSettled([drainInbox(usageScope(env),String(env.OWNER_ID)),runDurableJob(usageScope(env),String(env.OWNER_ID)),deliverJobResult(env,String(env.OWNER_ID)),deliverProactive(env)]);
+            const background=await Promise.allSettled([runFlowWindow(usageScope(env),String(env.OWNER_ID)),drainInbox(usageScope(env),String(env.OWNER_ID)),runDurableJob(usageScope(env),String(env.OWNER_ID)),deliverJobResult(env,String(env.OWNER_ID)),deliverProactive(env)]);
             for(const job of background)if(job.status==="rejected")console.error("durable background job failed");
           }
           // Keep heavier jobs on their previous five-minute cadence, independently of delivery.

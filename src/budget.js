@@ -52,18 +52,23 @@ function estimateInput(messages){
   return Math.ceil(size/2)+images*2400+messages.length*8+32;
 }
 async function invokeModelRoute(env,route,messages,opts){
+  if(env.AI_DAILY_MICRO_USD&&!env.meter)env=usageScope(env);
   if(!env.meter)return rawModelRoute(env,route,messages,opts);
   const trace=opts.trace||{};
   delete trace.usage;
   let settle;
   try{settle=await reserveCost(env,"tokens",estimateInput(messages)+(opts.max_tokens??1500))}
   catch(e){return AI_ERR+" "+e.message}
+  let price;
+  try{price=await reserveModelPrice(env,route,estimateInput(messages)*2+(opts.max_tokens??1500))}
+  catch{await settle(0);return AI_ERR+" هزینه یا تعرفه مجاز نیست. /budget"}
   let answer;
   try{answer=await rawModelRoute(env,route,messages,{...opts,trace});return answer}
   finally{
     const rejected=answer&&isAIError(answer)&&/^HTTP (401|402|403|413|429)\b/.test(answer.slice(AI_ERR.length).trim());
     if(trace.usage?.total_tokens>0)await settle(trace.usage.total_tokens);
     else if(rejected)await settle(0);
+    if(price)await price(trace);
   }
 }
 async function budgetStatus(env){
@@ -73,6 +78,7 @@ async function budgetStatus(env){
     const r=rows.find(x=>x.kind===k);
     return label+" · "+(r?.spent||0).toLocaleString("fa-IR")+" از "+cfg[k].toLocaleString("fa-IR")+(k==="tokens"?"\nگزارش‌شده توسط مدل‌ها "+(r?.reported||0)+" · سایر مصرف‌ها برآوردی است":"");
   });
+  if(env.AI_DAILY_MICRO_USD)lines.push("هزینه مدل‌ها به میکرودلار · "+(rows.find(x=>x.kind==="micro_usd")?.spent||0)+" از "+env.AI_DAILY_MICRO_USD);
   return ["مدیریت مصرف · "+cfg.label,"امروز به وقت تهران",...lines,"سقف هر اجرا "+cfg.turn+" توکن و "+cfg.burst+" درخواست وب","/budget eco | balanced | max","تنظیم دستی با /budget set و به ترتیب توکن روز، توکن اجرا، وب روز، تصویر، صوت و بردارسازی","/budget set 300000 60000 30 8 40 80","تغییر حالت، سقف‌های دستی را جایگزین می‌کند. مصرف امروز حفظ می‌شود."].join("\n");
 }
 async function budgetCommand(env,chat,text){

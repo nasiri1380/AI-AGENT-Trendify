@@ -196,7 +196,7 @@ function toolOutcome(result){
   const http=t.match(/^HTTP\s+(\d{1,3})/i);return !http||Number(http[1])>=200&&Number(http[1])<300;
 }
 async function recordExperience(env,kind,subject,context,ok,elapsed){
-  if(!["tool","model"].includes(kind)||typeof subject!=="string"||!/^[a-z0-9_/-]{1,60}$/i.test(subject))return;
+  if(!["tool","model","goal"].includes(kind)||typeof subject!=="string"||!/^[a-z0-9_/-]{1,60}$/i.test(subject))return;
   const day=new Date().toISOString().slice(0,10),ms=Math.max(0,Math.min(120000,Math.round(elapsed||0)));
   if(!EXPERIENCE_KINDS.includes(context))context="chat";
   await env.DB.prepare("INSERT INTO experience_daily(day,kind,subject,context,ok,fail,ms_total) VALUES(?,?,?,?,?,?,?) ON CONFLICT(day,kind,subject,context) DO UPDATE SET ok=ok+excluded.ok,fail=fail+excluded.fail,ms_total=ms_total+excluded.ms_total").bind(day,kind,subject,context,ok?1:0,ok?0:1,ms).run().catch(()=>{});
@@ -208,7 +208,7 @@ async function experienceSummary(env){
   const items=(metrics.results||[]).map(x=>({...x,total:Number(x.ok)+Number(x.fail),success:Math.round(100*x.ok/Math.max(1,x.ok+x.fail)),avg_ms:Math.round(x.ms_total/Math.max(1,x.ok+x.fail))}));
   const recommendations=[];
   for(const c of EXPERIENCE_KINDS){
-    const candidates=items.filter(x=>x.kind==="model"&&x.context===c&&x.total>=3&&MODEL_ORDER.includes(x.subject)).map(x=>{const f=(ratings.results||[]).find(y=>y.model===x.subject&&y.task_kind===c);return {...x,likes:f?.likes||0,dislikes:f?.dislikes||0,score:(x.ok+2)/(x.total+4)+.15*((f?.likes||0)+1)/((f?.likes||0)+(f?.dislikes||0)+2)-Math.min(.08,x.avg_ms/150000)};}).sort((a,b)=>b.score-a.score);
+    const candidates=items.filter(x=>x.kind==="model"&&x.context===c&&x.total>=3&&MODEL_ORDER.includes(x.subject)).map(x=>{const g=items.find(r=>r.kind==="goal"&&r.subject===x.subject&&r.context===c);const f=(ratings.results||[]).find(y=>y.model===x.subject&&y.task_kind===c);return {...x,likes:f?.likes||0,dislikes:f?.dislikes||0,score:(x.ok+2)/(x.total+4)+(g?.total>=3?.35*((g.ok+1)/(g.total+2)-.5):0)+.15*((f?.likes||0)+1)/((f?.likes||0)+(f?.dislikes||0)+2)-Math.min(.08,x.avg_ms/150000)};}).sort((a,b)=>b.score-a.score);
     if(candidates.length)recommendations.push({context:c,model:candidates[0].subject,samples:candidates[0].total,success:candidates[0].success,avg_ms:candidates[0].avg_ms,likes:candidates[0].likes,dislikes:candidates[0].dislikes});
   }
   return {items,ratings:ratings.results||[],recommendations,manualRoutingPreserved:true};
@@ -323,7 +323,9 @@ async function runProactive(env,now=Date.now()){
       ]);
       const format=t=>new Intl.DateTimeFormat("fa-IR",{timeZone:tz,hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(new Date(t));
       const text="☀️ برنامه امروز · مأموریت‌ها\n"+((events.results||[]).map(e=>"• "+format(e.start_at)+" — "+e.title).join("\n")||"مأموریتی برای امروز ثبت نشده.")+"\n\nیادآوری‌ها:\n"+((reminders.results||[]).map(e=>"• "+format(e.remind_at)+" — "+e.title).join("\n")||"یادآوری باقی‌مانده‌ای ثبت نشده.")+"\nمأموریت‌های عقب‌افتاده: "+(overdue?.n||0);
-      await enqueueProactive(env,"morning:"+day,"morning",text,now);
+      const upcoming=(await storedExams(env,String(env.OWNER_ID),"").catch(()=>[])).filter(r=>r.key>=day&&r.key<=plannerShiftDate(day,7));
+      const extra=upcoming.length?"\n\nامتحان‌های هفت روز آینده\n"+showExamSchedule(upcoming.slice(0,5)):"";
+      await enqueueProactive(env,"morning:"+day,"morning",text+extra,now);
     }
     if(cfg.overdue&&minute>=720&&!await env.DB.prepare("SELECT id FROM proactive_outbox WHERE id=?").bind("overdue:"+day).first()){
       const r=await env.DB.prepare("SELECT title,end_at FROM planner_events WHERE "+missionWhere+" AND status='scheduled' AND end_at<=? ORDER BY end_at DESC LIMIT 6").bind(now).all();

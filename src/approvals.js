@@ -60,6 +60,10 @@ async function handleCallback(env, cq) {
   const chatId = String(cq.message.chat.id);
   const [act, id] = String(cq.data || "").split(":");
   await tg(env, "answerCallbackQuery", { callback_query_id: cq.id }).catch(() => {});
+  if(["flowok","flowstop","flowpause","flowresume"].includes(act)){
+    if(String(cq.from?.id)!==chatId||!ownsJob(env,chatId))return;
+    return flowCommand(env,chatId,({flowok:"approve ",flowstop:"cancel ",flowpause:"pause ",flowresume:"resume "}[act])+id+" "+String(cq.data).split(":")[2]);
+  }
   if(act==="ui"){
     const ref=String(cq.data).split(":")[2]||"";
     if(id==="sources")return sourceDocument(env,chatId,ref);
