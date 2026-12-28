@@ -1422,3 +1422,54 @@ test("read explicit legacy exam request from owner job without using AI-generate
  assert.match(await t.context.handlePlannerRequest(t.env,"123","برنامه امتحانات این ترم منو بفرست"),/۱۳:۰۰ تا ۱۵:۰۰/);
  assert.equal(await t.context.handlePlannerRequest(t.env,"999","برنامه امتحانی منو بفرست"),null);
 });
+
+test("phone delivery renders Persian headings, compact lists and UTF-16 entities after emoji",async()=>{
+ const t=makeEnv();
+ await t.context.send(t.env,"123","## 📚 خلاصه\nاول **این مورد** را ببین. نکته: ترتیب: ۱) نام ۲) تاریخ ۳) ساعت\n\n\nمنابع:\nhttps://example.org/a?x=1&y=2");
+ const {text,entities}=t.calls[0];
+ assert.match(text,/^📚 خلاصه\n\nاول این مورد را ببین\.\n\nنکته: ترتیب:\n۱\) نام\n۲\) تاریخ\n۳\) ساعت/);
+ assert.doesNotMatch(text,/\n{3}|\*\*|##/);
+ assert.ok(text.endsWith("https://example.org/a?x=1&y=2"));
+ const labels=entities.map(e=>text.slice(e.offset,e.offset+e.length));
+ assert.ok(labels.includes("📚 خلاصه"));assert.ok(labels.includes("این مورد"));
+});
+test("mobile delivery isolates code and keeps approval payloads and URLs literal",async()=>{
+ const t=makeEnv(),code="  const sample = '**خام**';\n\n\n  // مثال: - یک - دو";
+ const raw="راهنما\n\x60\x60\x60js\n"+code+"\n\x60\x60\x60\n\nاز \x60/model auto\x60 استفاده کن.\n| نام | هزینه |\n|---|---|\n| الف | ۳ |";
+ await t.context.send(t.env,"123",raw);
+ const {text,entities}=t.calls[0];
+ const get=type=>{const e=entities.find(x=>x.type===type);return text.slice(e.offset,e.offset+e.length)};
+ assert.equal(get("pre"),code);assert.equal(get("code"),"/model auto");assert.match(text,/نام — الف\nهزینه — ۳/);
+ await t.context.send(t.env,"123",raw,{inline_keyboard:[[{text:"تأیید",callback_data:"ap:12"}]]});
+ assert.equal(t.calls[1].text,raw);
+});
+test("phone chunks keep cards together, rebase styling and place buttons last",async()=>{
+ const t=makeEnv(),markup={inline_keyboard:[[{text:"بعدی",callback_data:"next"}]]};
+ const cards=Array.from({length:125},(_,i)=>"• درس شماره "+i+"\nساعت ۱۰:۰۰ تا ۱۲:۰۰ · زمان مطالعه");
+ await t.context.send(t.env,"123",cards.join("\n\n"),markup);
+ assert.ok(t.calls.length>1);
+ assert.equal(t.calls.map(x=>x.text).join("\n\n"),cards.join("\n\n"));
+ for(const [i,part] of t.calls.entries()){
+   assert.ok(part.text.length<=3850);assert.equal(!!part.reply_markup,i===t.calls.length-1);
+   assert.ok(part.entities.every(e=>/^• درس شماره \d+$/.test(part.text.slice(e.offset,e.offset+e.length))));
+ }
+ const emoji="👩🏽‍💻",long="آ".repeat(3848)+emoji+"ب".repeat(180);
+ const parts=t.context.phoneChunks(t.context.phoneLayout(long));assert.equal(parts.map(p=>p.text).join(""),long);
+ assert.ok(parts[1].text.startsWith(emoji));
+});
+test("mobile send only retries explicit invalid entities, as plain text",async()=>{
+ const t=makeEnv(),calls=[];
+ t.context.fetch=async(url,o)=>{calls.push(JSON.parse(o.body));return calls.length===1?Response.json({ok:false,description:"Bad Request: can't parse entities"},{status:400}):Response.json({ok:true})};
+ await t.context.send(t.env,"123","**متن**");
+ assert.equal(calls.length,2);assert.ok(calls[0].entities);assert.equal(calls[1].entities,undefined);assert.equal(calls[1].text,"متن");
+});
+test("mobile daily calendar groups dates, includes cross-midnight times and distinguishes conflicts",async()=>{
+ const t=makeEnv();await t.context.ensureSchema(t.env);
+ const tz="Asia/Tehran",start=t.context.plannerLocalDateTime("2026-12-28",0,tz);
+ const item=(title,h,end,status)=>({title,start_at:start+h*3600000,end_at:start+end*3600000,status,source:"routine",id:"example-id"});
+ t.context.plannerTimeline=async()=>[item("کار",8,12,"scheduled"),item("کلاس",22,25,"conflict")];
+ const s=await t.context.plannerListText(t.env,{start,end:start+86400000},tz,"123");
+ assert.match(s,/📅 دوشنبه، ۱۴۰۵\/۱۰\/۰۷\n\n• کار\nساعت ۰۸:۰۰ تا ۱۲:۰۰ · تکرار ثابت/);
+ assert.match(s,/سه‌شنبه، ۱۴۰۵\/۱۰\/۰۸، ۰۱:۰۰ · تداخل\nشناسه: example-id/);
+ assert.doesNotMatch(s,/\|/);
+});

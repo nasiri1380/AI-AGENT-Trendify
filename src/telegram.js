@@ -14,22 +14,18 @@ async function tg(env, method, body) {
 }
 
 async function send(env, chatId, text, markup) {
-  const t = String(text);
-  for(let i=0;i<t.length;){
-    let end=Math.min(t.length,i+3950);
-    if(end<t.length){
-      const cut=t.lastIndexOf("\n",end);
-      if(cut>i+1800)end=cut+1;
-      if(/[\uD800-\uDBFF]/.test(t[end-1]))end--;
+  const approval=markup?.inline_keyboard?.some(row=>row.some(x=>/^(ap|rj):/.test(x.callback_data||"")));
+  const parts=phoneChunks(phoneLayout(text,approval));
+  for(const [i,part] of parts.entries()){
+    const body={chat_id:chatId,...part,...(markup&&i===parts.length-1?{reply_markup:markup}:{})};
+    let res=await tg(env,"sendMessage",body);
+    let payload=await res.json().catch(()=>null);
+    // Retry only on an explicit formatting rejection, never an ambiguous network error.
+    if(res.status===400&&body.entities&&/entit|offset|formatting/i.test(payload?.description||"")){
+      delete body.entities;
+      res=await tg(env,"sendMessage",body);
+      payload=await res.json().catch(()=>null);
     }
-    const chunk=t.slice(i,end);i=end;
-    const lastChunk=i>=t.length;
-    const res = await tg(env, "sendMessage", {
-      chat_id: chatId,
-      text: chunk,
-      ...(markup && lastChunk ? { reply_markup: markup } : {})
-    });
-    const payload = await res.json().catch(() => null);
     if (!res.ok || !payload?.ok) {
       throw new Error(`Telegram sendMessage failed (HTTP ${res.status}): ${String(payload?.description || "invalid response").slice(0, 180)}`);
     }

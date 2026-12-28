@@ -90,7 +90,7 @@ const SELF_KNOWLEDGE = `
 
 const FORMAT_RULES = `
 ## قالب پاسخ (حتماً رعایت کن)
-۱) ابتدا پاسخ کاربر را بنویس.
+۱) پاسخ اصلی را اول بیاور. برای موبایل، بندهای کوتاه با یک خط خالی بین بخش‌ها بنویس. هر مورد فهرست در خط جدا باشد. از جدول عریض پرهیز کن. کد را در بلوک کد قرار بده.
 ۲) در انتهای هر پاسخ، در یک خط جدید دقیقاً ${LEARN_MARK} بنویس و بعد از آن یک JSON تک‌خطی با این ساختار:
 {"memories":[],"delete_memories":[],"skills":[],"delete_skills":[]}
 - memories: فقط اطلاعات پایدار و مفید، بدون رمز و توکن. هر مورد متن یا {"content":"اطلاعات","category":"profile|preference|project|goal|experience|general"} باشد. گپ معمولی ذخیره نشود.
@@ -621,9 +621,9 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
     : normalizedModel.includes("qwen") ? "posh1"
     : "";
   let out = (died ? "ℹ️ دفعه‌ی قبل کار وسط راه قطع شده بود (محدودیت زمان یا منابع ورکر). ادامه می‌دهم.\n\n" : "") +
-    (modelLabel && (await getSetting(env,"show_model").catch(()=>null))!=="0" ? `🤖 مدل پاسخ‌گو: ${modelLabel}\n` : "") +
-    (trace.didFallback ? "↩️ (از مسیر پشتیبان استفاده شد)\n" : "") +
-    "\n" + readableReply(finalReply) + proposal;
+    readableReply(finalReply) + proposal;
+  const label=modelLabel&&(await getSetting(env,"show_model").catch(()=>null))!=="0"?"🤖 مدل پاسخ‌گو: "+modelLabel:"";
+  const footer=[label,trace.didFallback?"↩️ مسیر پشتیبان":""].filter(Boolean).join(" · ");
   if (applied.summary.length && showLearn !== "0") out += `\n\n🧠 ${applied.summary.join(" · ")}`;
   if(!markup&&!isSystem&&!file&&!image&&!voice&&/نمی[‌ ]?توانم|نمی[‌ ]?تونم|ابزار.*ندارم|قابلیت.*ندارم|پشتیبانی نمی/.test(finalReply)){
     await repairCount(env,"assistant","gap");
@@ -637,7 +637,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
     out+="\n\nبرای ساخت فرایند متنی /develop یا برای بررسی تغییر کد /fix و شرح نیازت را بفرست.";
     markup={inline_keyboard:[[nav("ترمیم و توسعه","doctor")]]};
   }
-  return { text: out, markup, voiceText:finalReply };
+  return { text: out+(footer?"\n\n"+footer:""), markup, voiceText:finalReply };
 }
 
 function buildSystemPrompt(env, persona, memories, skills, services, extra = {}) {
@@ -1153,9 +1153,23 @@ function plannerFormatDate(ts,tz){return new Date(ts).toLocaleString("fa-IR-u-ca
 const PLANNER_STATUS={fixed:"ثابت هفتگی · رزرو زمان",scheduled:"ثبت‌شده",done:"انجام‌شده",skipped:"انجام‌نشده",cancelled:"لغو‌شده",conflict:"تداخل",projected:"تکرار پیش‌بینی‌شده"};
 async function plannerListText(env,bounds,tz,chatId){
   const rows=await plannerTimeline(env,bounds.start,bounds.end,tz);
-  const header="📅 برنامه از "+plannerFormatDate(bounds.start,tz)+" تا "+plannerFormatDate(bounds.end-60000,tz)+"\n";
-  if(!rows.length)return header+"در این بازه برنامه‌ای ثبت نشده است.";
-  const text=header+rows.map(r=>plannerFormatDate(r.start_at,tz)+" تا "+new Date(r.end_at).toLocaleTimeString("fa-IR",{timeZone:tz,hour:"2-digit",minute:"2-digit",hourCycle:"h23"})+" | "+r.title+" | "+(PLANNER_STATUS[agendaStatus(r)]||r.status)+(fixedEvent(r)?" (تکرار ثابت)":"")+(r.projected?"":" | "+r.id)).join("\n");
+  const dayTitle=key=>{const d=plannerCalendarDay(key);return d.weekday_fa+"، "+examDigits(d.jalali)};
+  const dayKey=time=>plannerDateKey(time,tz);
+  const clock=new Intl.DateTimeFormat("fa-IR",{timeZone:tz,hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+  const first=dayKey(bounds.start),last=dayKey(bounds.end-1);
+  const header=first===last?"📅 "+dayTitle(first):"📅 برنامه از "+examDigits(plannerPersianKey(first))+" تا "+examDigits(plannerPersianKey(last));
+  if(!rows.length)return header+"\n\nدر این بازه برنامه‌ای ثبت نشده است.";
+  const blocks=[header];
+  let previous=first===last?first:null;
+  for(const r of rows){
+    const day=dayKey(r.start_at),end=dayKey(r.end_at);
+    if(previous!==day){blocks.push("📆 "+dayTitle(day));previous=day}
+    const range=clock.format(r.start_at)+" تا "+(day!==end?dayTitle(end)+"، ":"")+clock.format(r.end_at);
+    const status=agendaStatus(r)==="fixed"?"تکرار ثابت":PLANNER_STATUS[agendaStatus(r)]||r.status;
+    const id=r.projected||agendaStatus(r)==="fixed"?"":"\nشناسه: "+r.id;
+    blocks.push("• "+r.title+"\nساعت "+range+" · "+status+id);
+  }
+  const text=blocks.join("\n\n");
   if(text.length>11000){const ok=await sendDocument(env,chatId,"planner-"+bounds.startKey+".txt",text,"برنامه کامل بازه انتخابی").catch(()=>false);return ok?"فهرست کامل "+rows.length+" فعالیت در فایل متنی ارسال شد.":text.slice(0,10000)+"\nفهرست طولانی است؛ برای گزارش کامل بازه کوچک‌تر یا PDF بخواه."}
   return text;
 }
@@ -1586,7 +1600,7 @@ async function handlePlannerRequest(env,chatId,text,{force=false,requestKey=null
   }
   const result=await plannerAgentRun(env,chatId,text,kind,tz,{requestKey,previous,authText,modelTrace,active}).catch(()=>({text:"مدیر برنامه نتوانست نتیجه را تأیید کند؛ وضعیت برنامه را بررسی کن.",clarify:false}));
   const label=modelTrace.used&&modelTrace.primary&&modelTrace.primary!=="unavailable"&&(await getSetting(env,"show_model").catch(()=>null))!=="0"?"🤖 مدل تحلیل: "+String(modelTrace.provider||modelTrace.used)+" / "+String(modelTrace.primary)+"\n\n":"";
-  return remember(label+result.text,result.clarify);
+  return remember(result.text+(label?"\n\n"+label.trim():""),result.clarify);
 }
 
 // Subset of DejaVu Sans (Bitstream Vera/DejaVu license); license reproduced below.
@@ -2945,7 +2959,8 @@ async function deliverJobResult(env,chatId,now=Date.now()){
   if(!row)return;
   const claim=await env.DB.prepare("UPDATE durable_jobs SET notify_lease=? WHERE id=? AND notified_at IS NULL AND (notify_lease IS NULL OR notify_lease<=?)").bind(now+120000,row.id,now).run();
   if(!claim.meta?.changes)return;
-  try{await send(env,String(chatId),(row.status==="done"?"✅ وظیفه تکمیل شد":"⚠️ وظیفه متوقف شد")+"\n"+row.prompt.slice(0,200)+"\nشناسه: "+row.id+"\n\n"+(row.result||row.error||"")+(row.status==="failed"?"\n/task resume "+row.id:""),jobKeys(row));
+  const plannerDone=row.status==="done"&&row.id.startsWith("planner-tg-")&&row.result;
+  try{await send(env,String(chatId),plannerDone?row.result:(row.status==="done"?"✅ وظیفه تکمیل شد":"⚠️ وظیفه متوقف شد")+"\n"+row.prompt.slice(0,200)+"\nشناسه: "+row.id+"\n\n"+(row.result||row.error||"")+(row.status==="failed"?"\n/task resume "+row.id:""),jobKeys(row));
     await env.DB.prepare("UPDATE durable_jobs SET notified_at=?,notify_lease=NULL WHERE id=? AND notify_lease=?").bind(Date.now(),row.id,now+120000).run();
   }catch{/* Retry after the short delivery lease; the completed result stays in D1. */}
 }
@@ -4095,22 +4110,18 @@ async function tg(env, method, body) {
 }
 
 async function send(env, chatId, text, markup) {
-  const t = String(text);
-  for(let i=0;i<t.length;){
-    let end=Math.min(t.length,i+3950);
-    if(end<t.length){
-      const cut=t.lastIndexOf("\n",end);
-      if(cut>i+1800)end=cut+1;
-      if(/[\uD800-\uDBFF]/.test(t[end-1]))end--;
+  const approval=markup?.inline_keyboard?.some(row=>row.some(x=>/^(ap|rj):/.test(x.callback_data||"")));
+  const parts=phoneChunks(phoneLayout(text,approval));
+  for(const [i,part] of parts.entries()){
+    const body={chat_id:chatId,...part,...(markup&&i===parts.length-1?{reply_markup:markup}:{})};
+    let res=await tg(env,"sendMessage",body);
+    let payload=await res.json().catch(()=>null);
+    // Retry only on an explicit formatting rejection, never an ambiguous network error.
+    if(res.status===400&&body.entities&&/entit|offset|formatting/i.test(payload?.description||"")){
+      delete body.entities;
+      res=await tg(env,"sendMessage",body);
+      payload=await res.json().catch(()=>null);
     }
-    const chunk=t.slice(i,end);i=end;
-    const lastChunk=i>=t.length;
-    const res = await tg(env, "sendMessage", {
-      chat_id: chatId,
-      text: chunk,
-      ...(markup && lastChunk ? { reply_markup: markup } : {})
-    });
-    const payload = await res.json().catch(() => null);
     if (!res.ok || !payload?.ok) {
       throw new Error(`Telegram sendMessage failed (HTTP ${res.status}): ${String(payload?.description || "invalid response").slice(0, 180)}`);
     }
@@ -4191,6 +4202,122 @@ function renderReplyTable(names,rows){
     });
     return fields.join("\n");
   }).join("\n\n");
+}
+
+// Telegram offsets use UTF-16 units, like JS string indices. Only emit styles,
+// never interpret arbitrary HTML or hide a link destination behind model text.
+function phoneProse(text){
+  const lines=text.split(/(^[^\n]*\x60[^\n]*$)/gm).map((s,i)=>i%2?s:readableReply(s)).join("").split("\n"),out=[];
+  for(let line of lines){
+    if(!line.trim()){out.push("");continue}
+    if(/^(?: {4}|\t|\/[a-z]+|https?:\/\/|[{}[\]])/i.test(line)||line.includes(String.fromCharCode(96))){
+      out.push(line);
+      continue;
+    }
+    line=line.trimEnd();
+    if(/[\u0600-\u06ff]/u.test(line)&&!/^https?:/i.test(line)){
+      line=line.replace(/^[*-] +(?=\S)/u,"• ")
+        .replace(/([.!؟]) +(?=(?:نکته مهم|نکته|نتیجه|جمع‌بندی|خلاصه|پیشنهاد|منابع|هشدار|مزایا|معایب|مراحل)[:：])/gu,"$1\n\n")
+        .replace(/([.!؟]) +(?=(?:⚠️|📌|✅|💡|🔎|📚) )/gu,"$1\n\n")
+        .replace(/(\S) +• +(?=\S)/gu,"$1\n• ");
+      if(/(?:^|[:：] +)[1۱١][.)] +/u.test(line)&&/ [2۲٢][.)] +/u.test(line))
+        line=line.replace(/(\S) +(?=[0-9۰-۹٠-٩]{1,2}[.)] +\S)/gu,"$1\n");
+      if(line.length>230&&!/https?:\/\/|[*]{2}/.test(line)){
+        let paragraph="";
+        for(const s of line.split(/(?<=[.!؟]) +(?=[\p{L}\p{Extended_Pictographic}])/u)){
+          if(paragraph.length>=135){out.push(paragraph,"");paragraph=""}
+          paragraph+=(paragraph?" ":"")+s;
+        }
+        line=paragraph;
+      }
+    }
+    if(/^(?:(?:📅|📆|🎯|📌|📚|🗓|💡|⚠️|🔎) |(?:نکته|جمع‌بندی|خلاصه|منابع|هشدار|نتیجه|مزایا|معایب)[:：])/u.test(line)&&out.at(-1))out.push("");
+    if(/^(?:#{1,4} |[*]{2}[^*]{1,55}[*]{2}$)/u.test(line)){
+      if(out.at(-1))out.push("");
+      out.push(line,"");
+    }else out.push(line);
+  }
+  return out.join("\n").replace(/\n{3,}/g,"\n\n");
+}
+
+function phoneLayout(value,verbatim=false){
+  const source=String(value);
+  if(verbatim||/^(?:📄|🧪) کدی که قرار است|^\s*[\[{][\s\S]*[\]}]\s*$/u.test(source))return {text:source,entities:[]};
+  let text="";
+  const entities=[];
+  function write(s,type){
+    if(type&&s.trim())entities.push({type,offset:text.length,length:s.trimEnd().length});
+    text+=s;
+  }
+  function prose(s){
+    const lines=phoneProse(s).split("\n");
+    for(let i=0;i<lines.length;i++){
+      if(i)text+="\n";
+      let line=lines[i];
+      const first=line.match(/^#{1,4} +(.+)$/u);
+      if(first)line=first[1];
+      const heading=first||/^(?:📚|📅|📆|🎯|🗓|📌|🔎|💡|⚠️|🧠 تحلیل) .{1,85}$|^[^/:\n]{1,38}[:：]$/u.test(line);
+      const card=/^• .{1,90}$/u.test(line)&&/^(?:ساعت |[^\n]{1,12}، [۰-۹\d]{4}\/)/u.test(lines[i+1]||"");
+      const footer=/^(?:🤖 مدل |↩️ |شناسه: )/u.test(line);
+      if(/^(?: {4}|\t|\/[a-z]+|https?:\/\/)/i.test(line)){write(line);continue}
+      let pos=0;
+      const style=heading||card?"bold":footer?"italic":null;
+      for(const m of line.matchAll(/\x60([^\x60]+)\x60|\*\*([^\n*]+)\*\*/gu)){
+        write(line.slice(pos,m.index),style);
+        write(m[1]||m[2],m[1]?"code":"bold");
+        pos=m.index+m[0].length;
+      }
+      write(line.slice(pos),style);
+    }
+  }
+  const raw=source.replace(/\r\n?/g,"\n");
+  let start=0;
+  for(const block of raw.matchAll(/^\x60{3}[\w.+#-]*[ \t]*\n([\s\S]*?)^\x60{3}[ \t]*(?=\n|$)/gm)){
+    prose(raw.slice(start,block.index));
+    const code=block[1].replace(/\n$/,"");
+    write(code||block[0],"pre");
+    start=block.index+block[0].length;
+  }
+  prose(raw.slice(start));
+  return {text,entities};
+}
+
+function phoneChunks(layout){
+  const {text,entities}=layout,parts=[];
+  let start=0;
+  while(start<text.length){
+    while(start<text.length&&text[start]==="\n")start++;
+    if(start>=text.length)break;
+    let end=Math.min(start+3850,text.length);
+    if(end<text.length){
+      const candidates=["\n\n","\n","۔ ",". ","؟ ","! "," "];
+      for(const sep of candidates){
+        const cut=text.lastIndexOf(sep,end-sep.length);
+        if(cut>=start+1800){end=cut+sep.length;break}
+      }
+      // Keep a short section heading with the following paragraph.
+      const tail=text.slice(start,end).match(/\n\n([^\n]{1,65})\n\n$/u);
+      if(tail&&tail.index>1500&&entities.some(e=>e.type==="bold"&&e.offset===start+tail.index+2&&e.length===tail[1].length))end=start+tail.index+2;
+      const crossing=entities.find(e=>e.offset<end&&e.offset+e.length>end&&e.offset>start+1500);
+      if(crossing)end=crossing.offset;
+      if(/[\uD800-\uDBFF]/.test(text[end-1]))end--;
+      if(typeof Intl.Segmenter==="function"&&(/[\u200d\ufe0f\p{M}\p{Emoji_Modifier}\p{Regional_Indicator}]/u.test(String.fromCodePoint(text.codePointAt(end)))||text[end-1]==="\u200d")){
+        const segment=new Intl.Segmenter("fa",{granularity:"grapheme"}).segment(text).containing(end-1);
+        const safe=segment&&segment.index+segment.segment.length>end?segment.index:end;
+        if(safe>start)end=safe;
+      }
+    }
+    const chunk=text.slice(start,end).replace(/\n+$/,"");
+    const styles=[];
+    for(const e of entities){
+      if(e.offset>=start+chunk.length)break;
+      const a=Math.max(e.offset,start),b=Math.min(e.offset+e.length,start+chunk.length);
+      if(a<b&&styles.length<90)styles.push({type:e.type,offset:a-start,length:b-a});
+    }
+    if(chunk.trim())parts.push({text:chunk,...(styles.length?{entities:styles}:{})});
+    start=end;
+  }
+  return parts;
 }
 
 // ==================== بکاپ و بازگردانی با گیت‌هاب ====================
@@ -6331,8 +6458,9 @@ async function panel(env,chatId,key="home",id="",mid){
     }
   }
   const reply_markup={inline_keyboard:rows};
-  if(mid){
-    const res=await tg(env,"editMessageText",{chat_id:chatId,message_id:mid,text,reply_markup});
+  const parts=phoneChunks(phoneLayout(text));
+  if(mid&&parts.length===1){
+    const res=await tg(env,"editMessageText",{chat_id:chatId,message_id:mid,...parts[0],reply_markup});
     if(res.ok)return;
     const err=await res.json().catch(()=>({}));
     if(/not modified/i.test(err.description||""))return;

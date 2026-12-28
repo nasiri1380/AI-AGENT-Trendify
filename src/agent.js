@@ -240,9 +240,9 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
     : normalizedModel.includes("qwen") ? "posh1"
     : "";
   let out = (died ? "ℹ️ دفعه‌ی قبل کار وسط راه قطع شده بود (محدودیت زمان یا منابع ورکر). ادامه می‌دهم.\n\n" : "") +
-    (modelLabel && (await getSetting(env,"show_model").catch(()=>null))!=="0" ? `🤖 مدل پاسخ‌گو: ${modelLabel}\n` : "") +
-    (trace.didFallback ? "↩️ (از مسیر پشتیبان استفاده شد)\n" : "") +
-    "\n" + readableReply(finalReply) + proposal;
+    readableReply(finalReply) + proposal;
+  const label=modelLabel&&(await getSetting(env,"show_model").catch(()=>null))!=="0"?"🤖 مدل پاسخ‌گو: "+modelLabel:"";
+  const footer=[label,trace.didFallback?"↩️ مسیر پشتیبان":""].filter(Boolean).join(" · ");
   if (applied.summary.length && showLearn !== "0") out += `\n\n🧠 ${applied.summary.join(" · ")}`;
   if(!markup&&!isSystem&&!file&&!image&&!voice&&/نمی[‌ ]?توانم|نمی[‌ ]?تونم|ابزار.*ندارم|قابلیت.*ندارم|پشتیبانی نمی/.test(finalReply)){
     await repairCount(env,"assistant","gap");
@@ -256,7 +256,7 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
     out+="\n\nبرای ساخت فرایند متنی /develop یا برای بررسی تغییر کد /fix و شرح نیازت را بفرست.";
     markup={inline_keyboard:[[nav("ترمیم و توسعه","doctor")]]};
   }
-  return { text: out, markup, voiceText:finalReply };
+  return { text: out+(footer?"\n\n"+footer:""), markup, voiceText:finalReply };
 }
 
 function buildSystemPrompt(env, persona, memories, skills, services, extra = {}) {

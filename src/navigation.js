@@ -107,8 +107,9 @@ async function panel(env,chatId,key="home",id="",mid){
     }
   }
   const reply_markup={inline_keyboard:rows};
-  if(mid){
-    const res=await tg(env,"editMessageText",{chat_id:chatId,message_id:mid,text,reply_markup});
+  const parts=phoneChunks(phoneLayout(text));
+  if(mid&&parts.length===1){
+    const res=await tg(env,"editMessageText",{chat_id:chatId,message_id:mid,...parts[0],reply_markup});
     if(res.ok)return;
     const err=await res.json().catch(()=>({}));
     if(/not modified/i.test(err.description||""))return;

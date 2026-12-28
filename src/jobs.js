@@ -174,7 +174,8 @@ async function deliverJobResult(env,chatId,now=Date.now()){
   if(!row)return;
   const claim=await env.DB.prepare("UPDATE durable_jobs SET notify_lease=? WHERE id=? AND notified_at IS NULL AND (notify_lease IS NULL OR notify_lease<=?)").bind(now+120000,row.id,now).run();
   if(!claim.meta?.changes)return;
-  try{await send(env,String(chatId),(row.status==="done"?"✅ وظیفه تکمیل شد":"⚠️ وظیفه متوقف شد")+"\n"+row.prompt.slice(0,200)+"\nشناسه: "+row.id+"\n\n"+(row.result||row.error||"")+(row.status==="failed"?"\n/task resume "+row.id:""),jobKeys(row));
+  const plannerDone=row.status==="done"&&row.id.startsWith("planner-tg-")&&row.result;
+  try{await send(env,String(chatId),plannerDone?row.result:(row.status==="done"?"✅ وظیفه تکمیل شد":"⚠️ وظیفه متوقف شد")+"\n"+row.prompt.slice(0,200)+"\nشناسه: "+row.id+"\n\n"+(row.result||row.error||"")+(row.status==="failed"?"\n/task resume "+row.id:""),jobKeys(row));
     await env.DB.prepare("UPDATE durable_jobs SET notified_at=?,notify_lease=NULL WHERE id=? AND notify_lease=?").bind(Date.now(),row.id,now+120000).run();
   }catch{/* Retry after the short delivery lease; the completed result stays in D1. */}
 }

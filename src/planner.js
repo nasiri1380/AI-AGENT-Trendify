@@ -378,9 +378,23 @@ function plannerFormatDate(ts,tz){return new Date(ts).toLocaleString("fa-IR-u-ca
 const PLANNER_STATUS={fixed:"ثابت هفتگی · رزرو زمان",scheduled:"ثبت‌شده",done:"انجام‌شده",skipped:"انجام‌نشده",cancelled:"لغو‌شده",conflict:"تداخل",projected:"تکرار پیش‌بینی‌شده"};
 async function plannerListText(env,bounds,tz,chatId){
   const rows=await plannerTimeline(env,bounds.start,bounds.end,tz);
-  const header="📅 برنامه از "+plannerFormatDate(bounds.start,tz)+" تا "+plannerFormatDate(bounds.end-60000,tz)+"\n";
-  if(!rows.length)return header+"در این بازه برنامه‌ای ثبت نشده است.";
-  const text=header+rows.map(r=>plannerFormatDate(r.start_at,tz)+" تا "+new Date(r.end_at).toLocaleTimeString("fa-IR",{timeZone:tz,hour:"2-digit",minute:"2-digit",hourCycle:"h23"})+" | "+r.title+" | "+(PLANNER_STATUS[agendaStatus(r)]||r.status)+(fixedEvent(r)?" (تکرار ثابت)":"")+(r.projected?"":" | "+r.id)).join("\n");
+  const dayTitle=key=>{const d=plannerCalendarDay(key);return d.weekday_fa+"، "+examDigits(d.jalali)};
+  const dayKey=time=>plannerDateKey(time,tz);
+  const clock=new Intl.DateTimeFormat("fa-IR",{timeZone:tz,hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+  const first=dayKey(bounds.start),last=dayKey(bounds.end-1);
+  const header=first===last?"📅 "+dayTitle(first):"📅 برنامه از "+examDigits(plannerPersianKey(first))+" تا "+examDigits(plannerPersianKey(last));
+  if(!rows.length)return header+"\n\nدر این بازه برنامه‌ای ثبت نشده است.";
+  const blocks=[header];
+  let previous=first===last?first:null;
+  for(const r of rows){
+    const day=dayKey(r.start_at),end=dayKey(r.end_at);
+    if(previous!==day){blocks.push("📆 "+dayTitle(day));previous=day}
+    const range=clock.format(r.start_at)+" تا "+(day!==end?dayTitle(end)+"، ":"")+clock.format(r.end_at);
+    const status=agendaStatus(r)==="fixed"?"تکرار ثابت":PLANNER_STATUS[agendaStatus(r)]||r.status;
+    const id=r.projected||agendaStatus(r)==="fixed"?"":"\nشناسه: "+r.id;
+    blocks.push("• "+r.title+"\nساعت "+range+" · "+status+id);
+  }
+  const text=blocks.join("\n\n");
   if(text.length>11000){const ok=await sendDocument(env,chatId,"planner-"+bounds.startKey+".txt",text,"برنامه کامل بازه انتخابی").catch(()=>false);return ok?"فهرست کامل "+rows.length+" فعالیت در فایل متنی ارسال شد.":text.slice(0,10000)+"\nفهرست طولانی است؛ برای گزارش کامل بازه کوچک‌تر یا PDF بخواه."}
   return text;
 }
@@ -811,7 +825,7 @@ async function handlePlannerRequest(env,chatId,text,{force=false,requestKey=null
   }
   const result=await plannerAgentRun(env,chatId,text,kind,tz,{requestKey,previous,authText,modelTrace,active}).catch(()=>({text:"مدیر برنامه نتوانست نتیجه را تأیید کند؛ وضعیت برنامه را بررسی کن.",clarify:false}));
   const label=modelTrace.used&&modelTrace.primary&&modelTrace.primary!=="unavailable"&&(await getSetting(env,"show_model").catch(()=>null))!=="0"?"🤖 مدل تحلیل: "+String(modelTrace.provider||modelTrace.used)+" / "+String(modelTrace.primary)+"\n\n":"";
-  return remember(label+result.text,result.clarify);
+  return remember(result.text+(label?"\n\n"+label.trim():""),result.clarify);
 }
 
 // Subset of DejaVu Sans (Bitstream Vera/DejaVu license); license reproduced below.
