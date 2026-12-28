@@ -5,7 +5,7 @@
 //  - شخصیت قفل‌شده (فقط با دستور /persona عوض می‌شود)
 //  - بکاپ گیت‌هاب، پاکسازی شبانه، گزارش هفتگی
 //
-//  Secrets:  TELEGRAM_TOKEN, GROQ_API_KEY (Groq fallback), BYNARA_API_KEY (Bynara fallback), WEBHOOK_SECRET, VAULT_KEY, GITHUB_TOKEN, TAVILY_API_KEY (اختیاری)
+//  Secrets:  TELEGRAM_TOKEN, GROQ_API_KEY (Groq fallback), BYNARA_API_KEY (Bynara fallback), XKIRO_API_KEY (optional), WEBHOOK_SECRET, VAULT_KEY, GITHUB_TOKEN, TAVILY_API_KEY (اختیاری)
 //  فایل‌ها: txt/کد/csv/json، docx، pptx، xlsx (PDF هنوز نه)
 //  Vars:     AI_PRIMARY_PROVIDER=workers_ai, AI_PRIMARY_MODEL (اختیاری)، GROQ_API_KEY برای Groq fallback، AI_VISION=1، AI_REASONING_EFFORT=low، OWNER_ID, GITHUB_REPO, TIMEZONE, SELF_WORKER_NAME
 //  Bindings: AI (Workers AI), DB (D1)
@@ -614,7 +614,8 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
 
   const usedModel = trace.primary || trace.fallback || "";
   const normalizedModel = String(usedModel).toLowerCase();
-  const modelLabel = trace.provider === "Bynara" ? "posh3"
+  const modelLabel = trace.provider === "xKiro" ? "xKiro / "+usedModel
+    : trace.provider === "Bynara" ? "posh3"
     : trace.provider === "Groq" ? "posh2"
     : normalizedModel.includes("deepseek") ? "deep"
     : normalizedModel.includes("qwen") ? "posh1"
@@ -3497,7 +3498,7 @@ async function handleCommand(env, chatId, text, msgId) {
       const routes=await loadModelRoutes(env);
       if(arg&&arg!=="test"){
         const chosen=String(arg).trim().toLowerCase();
-        if(!validModelPreference(chosen))return send(env,chatId,"انتخاب نامعتبر. /model auto | deepseek | qwen | groq | bynara");
+        if(!validModelPreference(chosen))return send(env,chatId,"انتخاب نامعتبر. /model auto | deepseek | qwen | groq | bynara | xkiro");
         if(chosen!=="auto"&&!routes.find(r=>r.id===chosen)?.ready)return send(env,chatId,"❌ مدل انتخابی هنوز فعال یا تنظیم نشده است.");
         await setSetting(env,MODEL_PREF_KEY,chosen);
       }
@@ -3508,7 +3509,7 @@ async function handleCommand(env, chatId, text, msgId) {
       if(arg==="test"){
         const results=await Promise.all(routes.map(r=>probeModelRoute(env,r)));
         t+="\n\n🔬 تست مستقل هر مسیر:\n"+results.map((r,i)=>(routes[i].id==="deepseek"?"DeepSeek":routes[i].id==="bynara"?"Bynara":routes[i].id==="groq"?"Groq":r.provider)+": "+(r.ok?"✅ پاسخ داد ("+(r.ms/1000).toFixed(1)+" ثانیه)":"❌ "+r.text)).join("\n");
-      }else t+="\n\n/model test — تست مستقل\n/model auto — حالت خودکار\n/model deepseek | qwen | groq | bynara — انتخاب دستی";
+      }else t+="\n\n/model test — تست مستقل\n/model auto — حالت خودکار\n/model deepseek | qwen | groq | bynara | xkiro — انتخاب دستی";
       return send(env,chatId,t);
     }
 
@@ -3561,13 +3562,14 @@ const GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_MODEL_DEFAULT = "qwen/qwen3.8-27b";
 const BYNARA_API_URL = "https://router.bynara.id/v1/chat/completions";
 const BYNARA_MODEL_DEFAULT = "glm-5.3-flash-free";
-const MODEL_ORDER = ["deepseek","qwen","groq","bynara"];
+const XKIRO_BASE = "https://api.xkiro.com/v1";
+const MODEL_ORDER = ["deepseek","qwen","groq","bynara","xkiro"];
 const MODEL_PREF_KEY = "model_preference";
 function validModelPreference(value){return value==="auto"||MODEL_ORDER.includes(value)}
 function orderedModels(preference){return MODEL_ORDER.includes(preference)?[preference,...MODEL_ORDER.filter(id=>id!==preference)]:[...MODEL_ORDER]}
 async function modelPreference(env){
   const value=await getSetting(env,MODEL_PREF_KEY).catch(()=>"auto");
-  const configured=({workers_ai:"qwen",kaya:"deepseek",deepseek:"deepseek",groq:"groq",bynara:"bynara"})[env.AI_PRIMARY_PROVIDER];
+  const configured=({workers_ai:"qwen",kaya:"deepseek",deepseek:"deepseek",groq:"groq",bynara:"bynara",xkiro:"xkiro"})[env.AI_PRIMARY_PROVIDER];
   return validModelPreference(value)?value:configured||"auto";
 }
 async function loadModelRoutes(env){
@@ -3577,7 +3579,8 @@ async function loadModelRoutes(env){
     {id:"deepseek",name:"DeepSeek / KayaAI",short:"DeepSeek",provider:"KayaAI",event:"KayaAI / DeepSeek",model:env.KAYA_MODEL||KAYA_MODEL_DEFAULT,envKey:env.KAYA_API_KEY,role:"اصلی",vision:false},
     {id:"qwen",name:"Workers AI / Qwen",short:"Workers AI",provider:"Cloudflare Workers AI",event:"Workers AI / Qwen",model:env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,envKey:!!(env.AI&&typeof env.AI.run==="function"),role:"پشتیبان اول",vision:true},
     {id:"groq",name:"Groq / Qwen",short:"Groq",provider:"Groq",event:"Groq",model:GROQ_MODEL_DEFAULT,envKey:env.GROQ_API_KEY,role:"پشتیبان دوم",vision:true},
-    {id:"bynara",name:"Bynara / GLM",short:"Bynara",provider:"Bynara",event:"Bynara",model:BYNARA_MODEL_DEFAULT,envKey:env.BYNARA_API_KEY,role:"پشتیبان سوم",vision:false}
+    {id:"bynara",name:"Bynara / GLM",short:"Bynara",provider:"Bynara",event:"Bynara",model:BYNARA_MODEL_DEFAULT,envKey:env.BYNARA_API_KEY,role:"پشتیبان سوم",vision:false},
+    {id:"xkiro",name:"xKiro",short:"xKiro",provider:"xKiro",event:"xKiro",model:env.XKIRO_MODEL||"cohere/command-a",envKey:env.XKIRO_API_KEY,role:"پشتیبان چهارم",vision:false}
   ];
   return Promise.all(routes.map(async route=>{
     const row=map.get(route.id);
@@ -3613,7 +3616,7 @@ function normalizeProviderModels(payload,defaultVisionIds=[]){
 async function requestModelCatalog(url,key,extraHeaders={},defaultVisionIds=[]){
   const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort("model catalog timeout"),12000);
   try{
-    const response=await fetch(url,{method:"GET",redirect:"manual",headers:{Authorization:"Bearer "+key,Accept:"application/json","User-Agent":"telegram-ai-agent",...extraHeaders},signal:ctl.signal});
+    const response=await fetch(url,{method:"GET",redirect:"manual",headers:{...(key?{Authorization:"Bearer "+key}:{}),Accept:"application/json","User-Agent":"telegram-ai-agent",...extraHeaders},signal:ctl.signal});
     if(!response.ok)throw new Error("HTTP "+response.status);
     const payload=await response.json();
     const models=normalizeProviderModels(payload,defaultVisionIds);
@@ -3627,10 +3630,11 @@ async function refreshProviderModelCatalog(env,provider,force=false){
   const cacheKey="model_catalog_"+provider;
   let cached=null;try{cached=JSON.parse(await getSetting(env,cacheKey)||"null")}catch{}
   if(!force&&cached?.fetchedAt&&Date.now()-cached.fetchedAt<MODEL_CATALOG_TTL_MS&&Array.isArray(cached.models))return {provider,ok:true,cached:true,models:cached.models};
-  if(!route.ready)return {provider,ok:false,cached:!!cached?.models?.length,error:"اتصال ارائه‌دهنده آماده نیست",models:cached?.models||[{id:route.model,name:route.model,vision:route.vision}]};
+  if(!route.ready&&provider!=="xkiro")return {provider,ok:false,cached:!!cached?.models?.length,error:"اتصال ارائه‌دهنده آماده نیست",models:cached?.models||[{id:route.model,name:route.model,vision:route.vision}]};
   try{
     let models=[];
     if(provider==="groq")models=await requestModelCatalog("https://api.groq.com/openai/v1/models",route.key,{},["qwen/qwen3.8-27b"]);
+    else if(provider==="xkiro")models=(await requestModelCatalog(XKIRO_BASE+"/models",null)).filter(m=>/^[a-z0-9._-]+\/[a-z0-9._:-]+$/i.test(m.id));
     else if(provider==="bynara")models=await requestModelCatalog("https://router.bynara.id/v1/models",route.key);
     else if(provider==="deepseek"){
       const configured=new URL(env.KAYA_API_URL||KAYA_API_URL_DEFAULT);
@@ -3683,6 +3687,7 @@ async function rawModelRoute(env,route,messages,opts){
   if(route.id==="deepseek")return callProvider({url:env.KAYA_API_URL||KAYA_API_URL_DEFAULT,key:route.key,model:route.model},messages,opts,1);
   if(route.id==="qwen")return callWorkersAI(env,messages,modelOpts);
   if(route.id==="groq")return callGroq(route.key,messages,modelOpts);
+  if(route.id==="xkiro")return callProvider({url:XKIRO_BASE+"/chat/completions",key:route.key,model:route.model,xkiro:true},messages,opts,1);
   if(route.id==="bynara")return callBynara(route.key,messages,modelOpts);
   return AI_ERR+" invalid provider";
 }
@@ -3772,11 +3777,12 @@ async function callAIInner(env, messages, opts = {}) {
     deepseek:"provider disabled or key missing",
     qwen:"provider disabled or binding unavailable",
     groq:"غیرفعال است یا کلید GROQ_API_KEY تنظیم نشده",
+    xkiro:"کلید xKiro را در تنظیمات اتصال وارد و فعال کن",
     bynara:"غیرفعال است یا کلید BYNARA_API_KEY تنظیم نشده"
   };
   // A manual choice gets first priority; the remaining providers retain the
   // default order. Text-only providers never receive image requests.
-  const shareBudget=opts.planner_compact||preferred!=="auto"||order.some(r=>r.id==="bynara"&&r.ready);
+  const shareBudget=opts.planner_compact||preferred!=="auto"||order.some(r=>(r.id==="bynara"||r.id==="xkiro")&&r.ready);
   let qwenFailed=false;
   for(let i=0;i<order.length;i++){
     const route=order[i];
@@ -3916,10 +3922,10 @@ async function callProvider(cfg, messages, opts, attempts) {
           headers: { Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json" },
           body: JSON.stringify(body),
           signal: ctl.signal,
-          ...(cfg.groq||cfg.bynara ? {redirect:"manual"} : {})
+          ...(cfg.groq||cfg.bynara||cfg.xkiro ? {redirect:"manual"} : {})
         });
-        if((cfg.groq||cfg.bynara) && res.status>=300 && res.status<400){
-          last="HTTP "+res.status+": "+(cfg.bynara?"Bynara":"Groq")+" redirect refused";
+        if((cfg.groq||cfg.bynara||cfg.xkiro) && res.status>=300 && res.status<400){
+          last="HTTP "+res.status+": "+(cfg.xkiro?"xKiro":cfg.bynara?"Bynara":"Groq")+" redirect refused";
           break;
         }
         text = await res.text();
@@ -3951,7 +3957,7 @@ async function callProvider(cfg, messages, opts, attempts) {
     } catch (e) {
       last = e?.name === "AbortError" || String(e?.message || "").includes("timeout")
         ? "timeout: model provider exceeded request deadline"
-        : cfg.bynara ? "network: Bynara request failed" : "network: " + (e?.message || String(e));
+        : cfg.xkiro ? "network: xKiro request failed" : cfg.bynara ? "network: Bynara request failed" : "network: " + (e?.message || String(e));
     }
     if (attempt < attempts - 1) await new Promise((r) => setTimeout(r, 700));
   }
@@ -4189,7 +4195,7 @@ async function backupToGitHub(env, prefix = "") {
     getSetting(env, "persona_active"),
     env.DB.prepare("SELECT role,content,updated_at FROM agent_memories ORDER BY role").all(),
     env.DB.prepare("SELECT name,prompt,schedule,enabled,max_retries FROM automations ORDER BY created_at").all(),
-    env.DB.prepare("SELECT provider,enabled FROM model_settings WHERE provider IN ('deepseek','qwen','groq','bynara') ORDER BY provider").all()
+    env.DB.prepare("SELECT provider,enabled FROM model_settings WHERE provider IN ('deepseek','qwen','groq','bynara','xkiro') ORDER BY provider").all()
   ]);
   let profiles = {};
   try { profiles = JSON.parse(profilesRaw || "{}") || {}; } catch {}
@@ -4343,7 +4349,7 @@ async function restoreFromGitHub(env) {
       if(Array.isArray(data)){
         for(const item of data){
           const provider=String(item?.provider||"");
-          if(!["deepseek","qwen","groq","bynara"].includes(provider))continue;
+          if(!["deepseek","qwen","groq","bynara","xkiro"].includes(provider))continue;
           const enabled=item.enabled===0?0:1;
           stmts.push(env.DB.prepare("INSERT INTO model_settings(provider,secret_enc,enabled,updated_at) VALUES(?,NULL,?,?) ON CONFLICT(provider) DO UPDATE SET enabled=excluded.enabled,updated_at=excluded.updated_at").bind(provider,enabled,now));
           result.models++;
@@ -4585,8 +4591,8 @@ const esc=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;
 const number=value=>new Intl.NumberFormat("fa-IR").format(Number(value)||0);
 const unit=value=>number(Math.round(Number(value)||0))+" میلی‌ثانیه";
 const titles={tasks:["وظایف بلندمدت","ثبت و دنبال‌کردن کارهای چندمرحله‌ای"],proactive:["دستیار پیش‌دستانه","زمان‌بندی و مدیریت اعلان‌ها"],experience:["یادگیری از تجربه","آمار واقعی و پیشنهادهای مدل"],home:["نمای کلی","کارها، پیگیری و تنظیمات"],models:["مدل‌ها","انتخاب دستی، اتصال و آزمایش ارائه‌دهندگان"],memory:["حافظه","جست‌وجو و مدیریت حافظه آموخته‌شده"],skills:["مهارت‌ها","مدیریت دستورالعمل‌ها و توانایی‌های ربات"],services:["سرویس‌ها","اتصال API و مدیریت دسترسی‌ها"],settings:["تنظیمات","شخصیت، نمایش و پشتیبان‌گیری"],audit:["گزارش فعالیت","تاریخچه درخواست‌های ثبت‌شده"],usage:["عملکرد و خطا","پایش درخواست‌ها و سلامت ارائه‌دهندگان"]};
-const marks={deepseek:"D",qwen:"Q",groq:"G",bynara:"B"};
-const names={deepseek:"DeepSeek",qwen:"Workers AI",groq:"Groq",bynara:"Bynara"};
+const marks={deepseek:"D",qwen:"Q",groq:"G",bynara:"B",xkiro:"X"};
+const names={deepseek:"DeepSeek",qwen:"Workers AI",groq:"Groq",bynara:"Bynara",xkiro:"xKiro"};
 const sourceNames={vault:"خزانه رمزنگاری",environment:"محیط Worker",binding:"اتصال داخلی",missing:"تنظیم‌نشده"};
 let currentView="home",revision=0,memoryQuery="",noticeTimer,themeOverride=null,authenticated=false,actionBusy=false;
 const tests={};
@@ -4638,9 +4644,10 @@ function renderModels(r){
     const options=models.map(m=>[m.id,m.name||m.id]);
     return "<section class='model-card "+(selected?"selected":"")+"'><div class='section-head'><div class='provider-title'><div class='provider-icon' aria-hidden='true'>"+marks[x.id]+"</div><div><h3>"+esc(x.name)+"</h3><small>"+esc(x.role)+" در حالت خودکار</small></div></div>"+badge(x.ready?"آماده":x.enabled?"بدون کلید":"غیرفعال",x.ready?"good":"warn")+"</div>"+
     "<code class='model-id'>"+esc(x.model)+"</code><div class='model-tags'>"+(selected?badge("ارائه‌دهنده منتخب","active"):"")+(first?badge("اولویت اول","active"):"")+badge(x.vision?"متن و تصویر":"متن")+"</div>"+
+    (x.id==="xkiro"?"<p class='muted'>فهرست عمومی است. دسترسی و هزینه هر مدل به حساب شما بستگی دارد. کلید را در تنظیمات اتصال وارد کن.</p>":"")+
     selectField("model-select-"+x.id,"مدل این ارائه‌دهنده",options,x.model)+
     "<p class='muted'>"+esc(x.catalogError||("فهرست مدل‌ها: "+number(models.length)+" مدل · برای تازه‌سازی از دکمه زیر استفاده کن."))+"</p>"+
-    "<div class='actions'>"+button("choose-model",selected?"ارائه‌دهنده منتخب":"انتخاب ارائه‌دهنده","",x.id,!x.ready||selected)+button("apply-model","استفاده از این مدل","primary",x.id,!x.ready||!options.length)+button("refresh-models","به‌روزرسانی فهرست","",x.id,!x.ready)+button("test-model","آزمایش","",x.id,!x.ready)+"</div>"+
+    "<div class='actions'>"+button("choose-model",selected?"ارائه‌دهنده منتخب":"انتخاب ارائه‌دهنده","",x.id,!x.ready||selected)+button("apply-model","استفاده از این مدل","primary",x.id,!x.ready||!options.length)+button("refresh-models","به‌روزرسانی فهرست","",x.id,!x.ready&&x.id!=="xkiro")+button("test-model","آزمایش","",x.id,!x.ready)+"</div>"+
     resultText(tests[x.id])+
     "<details><summary>تنظیمات اتصال</summary><p class='muted'>منبع کلید: "+esc(sourceNames[x.keySource]||x.keySource)+"</p>"+(x.id!=="qwen"?field("کلید API","model-key-"+x.id,"کلید جدید (اختیاری)","password"):"")+toggle("model-enabled-"+x.id,"فعال باشد",x.enabled)+"<div class='actions'>"+button("save-model","ذخیره تنظیمات","primary",x.id)+(x.id!=="qwen"?button("clear-model-key","حذف کلید","danger",x.id,x.keySource!=="vault"):"")+"</div></details></section>";
   }).join("")+"</div>";
@@ -5257,7 +5264,7 @@ if(m==="POST"&&p==="voice/test"){
 if(m==="GET"&&p==="state"){
 const q=await Promise.all(["messages","memories","skills","credentials"].map(t=>env.DB.prepare("SELECT COUNT(*) c FROM "+t).first()));
 const models=await modelSnapshot(env),byId=Object.fromEntries(models.items.map(r=>[r.id,r])),active=byId[models.active];
-return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:active?.model||"تنظیم‌نشده",provider:active?.name||"تنظیم‌نشده",preferred:models.preferred,active:models.active,availableModels:models.availableRoute.length,fallbacks:models.availableRoute.slice(1).map(id=>byId[id].name).join(" ← ")||"پیکربندی نشده",features:{"DeepSeek":!!byId.deepseek.ready,"Workers AI":!!byId.qwen.ready,"Groq":!!byId.groq.ready,"Bynara":!!byId.bynara.ready,"بینایی":!!env.AI_VISION,"جستجوی وب":true,"حافظه هوشمند":true,"موتور وظایف پایدار":true,"گفتگوی زنده مینی‌اپ":true,"یادگیری از تجربه":true,"دستیار پیش‌دستانه":(await proactiveConfig(env)).enabled,"دریافت پیام صوتی":!!(env.AI&&typeof env.AI.run==="function"),"بکاپ GitHub":!!(env.GITHUB_TOKEN&&env.GITHUB_REPO),"رمزنگاری سرویس‌ها":!!env.VAULT_KEY,"مرورگر Cloudflare":!!(await getCredential(env,env.BROWSER_SERVICE||"cloudflare")),"Executor جداگانه":!!(executorBase(env)&&String(env.EXEC_TOKEN||"").length>=16),"نقش‌های کمکی DeepSeek":true,"حافظه مستقل تیم تخصصی":true,"پیشنهاد تغییر کد با تأیید PR":!!env.GITHUB_TOKEN,"بازگردانی نسخه Worker":true,"مدیریت امن کلید مدل‌ها":!!env.VAULT_KEY,"آمار عملکرد و خطا":true,"اتوماسیون زمان‌بندی‌شده":true,"اتوماسیون شبانه و گزارش هفتگی":true}})
+return dashJSON({owner:u.first_name||"مالک",messages:q[0].c,memories:q[1].c,skills:q[2].c,services:q[3].c,model:active?.model||"تنظیم‌نشده",provider:active?.name||"تنظیم‌نشده",preferred:models.preferred,active:models.active,availableModels:models.availableRoute.length,fallbacks:models.availableRoute.slice(1).map(id=>byId[id].name).join(" ← ")||"پیکربندی نشده",features:{"DeepSeek":!!byId.deepseek.ready,"Workers AI":!!byId.qwen.ready,"Groq":!!byId.groq.ready,"Bynara":!!byId.bynara.ready,"xKiro":!!byId.xkiro.ready,"بینایی":!!env.AI_VISION,"جستجوی وب":true,"حافظه هوشمند":true,"موتور وظایف پایدار":true,"گفتگوی زنده مینی‌اپ":true,"یادگیری از تجربه":true,"دستیار پیش‌دستانه":(await proactiveConfig(env)).enabled,"دریافت پیام صوتی":!!(env.AI&&typeof env.AI.run==="function"),"بکاپ GitHub":!!(env.GITHUB_TOKEN&&env.GITHUB_REPO),"رمزنگاری سرویس‌ها":!!env.VAULT_KEY,"مرورگر Cloudflare":!!(await getCredential(env,env.BROWSER_SERVICE||"cloudflare")),"Executor جداگانه":!!(executorBase(env)&&String(env.EXEC_TOKEN||"").length>=16),"نقش‌های کمکی DeepSeek":true,"حافظه مستقل تیم تخصصی":true,"پیشنهاد تغییر کد با تأیید PR":!!env.GITHUB_TOKEN,"بازگردانی نسخه Worker":true,"مدیریت امن کلید مدل‌ها":!!env.VAULT_KEY,"آمار عملکرد و خطا":true,"اتوماسیون زمان‌بندی‌شده":true,"اتوماسیون شبانه و گزارش هفتگی":true}})
 }if(m==="GET"&&p==="memories"){const q=String(url.searchParams.get("q")||"").trim().slice(0,300);const rows=(await env.DB.prepare("SELECT id,content,category FROM memories ORDER BY id DESC LIMIT ?").bind(MAX_MEMORIES).all()).results||[];return dashJSON({items:q?rows.filter(x=>lexicalRecall(q,x)>0||normalizeRecall(x.content+" "+x.category).includes(normalizeRecall(q))):rows})}
 if(m==="POST"&&p==="memories"){const v=String(b.content||"").trim().slice(0,300),c=String(b.category||"general").trim().slice(0,40)||"general";if(!v)return bad("متن خالی است");const existing=await env.DB.prepare("SELECT id FROM memories WHERE content=?").bind(v).first();if(!existing&&Number((await env.DB.prepare("SELECT COUNT(*) AS c FROM memories").first()).c)>=MAX_MEMORIES)return bad("سقف حافظه پر شده است؛ یک حافظه قبلی را ویرایش یا حذف کن",409);await env.DB.prepare("INSERT INTO memories(content,created_at,category) VALUES(?,?,?) ON CONFLICT(content) DO UPDATE SET category=excluded.category").bind(v,Date.now(),c).run();return dashJSON({ok:true})}
 let x=p.match(/^memories\/(\d+)$/);if(m==="POST"&&x){const v=String(b.content||"").trim().slice(0,300),c=String(b.category||"general").trim().slice(0,40)||"general";if(!v)return bad("متن خالی است");await env.DB.prepare("UPDATE memories SET content=?,category=? WHERE id=?").bind(v,c,+x[1]).run();return dashJSON({ok:true})}if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM memories WHERE id=?").bind(+x[1]).run();return dashJSON({ok:true})}
@@ -5311,8 +5318,8 @@ if(m==="POST"&&p==="models/test"){
   if(!route.ready)return bad("مدل فعال یا تنظیم نشده است",409);
   return dashJSON(await probeModelRoute(env,route));
 }
-x=p.match(/^models\/(deepseek|qwen|groq|bynara)$/);if(m==="POST"&&x){const provider=x[1],key=typeof b.key==="string"?b.key.trim():"",enabled=b.enabled===undefined?1:(b.enabled?1:0);if(key.length>4096)return bad("کلید بیش از حد طولانی است");if(key&&provider==="qwen")return bad("Qwen از binding داخلی Workers AI استفاده می‌کند و کلید جداگانه ندارد");if(key&&!env.VAULT_KEY)return bad("VAULT_KEY برای رمزنگاری کلید لازم است",503);const current=await env.DB.prepare("SELECT secret_enc FROM model_settings WHERE provider=?").bind(provider).first();let secret=current?.secret_enc||null;if(b.clear_key===true)secret=null;else if(key)secret=await encryptSecret(env,key);await env.DB.prepare("INSERT INTO model_settings(provider,secret_enc,enabled,updated_at) VALUES(?,?,?,?) ON CONFLICT(provider) DO UPDATE SET secret_enc=excluded.secret_enc,enabled=excluded.enabled,updated_at=excluded.updated_at").bind(provider,secret,enabled,Date.now()).run();await audit(env,"model","POST","model_settings/"+provider,200,true);return dashJSON({ok:true,provider,enabled,keyOverrideConfigured:!!secret})}
-x=p.match(/^models\/(deepseek|qwen|groq|bynara)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM model_settings WHERE provider=?").bind(x[1]).run();await audit(env,"model","DELETE","model_settings/"+x[1],200,true);return dashJSON({ok:true,provider:x[1],note:"تنظیمات رمزنگاری‌شده حذف شد؛ تنظیمات محیطی در صورت وجود دوباره اعمال می‌شوند."})}
+x=p.match(/^models\/(deepseek|qwen|groq|bynara|xkiro)$/);if(m==="POST"&&x){const provider=x[1],key=typeof b.key==="string"?b.key.trim():"",enabled=b.enabled===undefined?1:(b.enabled?1:0);if(key.length>4096)return bad("کلید بیش از حد طولانی است");if(key&&provider==="qwen")return bad("Qwen از binding داخلی Workers AI استفاده می‌کند و کلید جداگانه ندارد");if(key&&!env.VAULT_KEY)return bad("VAULT_KEY برای رمزنگاری کلید لازم است",503);const current=await env.DB.prepare("SELECT secret_enc FROM model_settings WHERE provider=?").bind(provider).first();let secret=current?.secret_enc||null;if(b.clear_key===true)secret=null;else if(key)secret=await encryptSecret(env,key);await env.DB.prepare("INSERT INTO model_settings(provider,secret_enc,enabled,updated_at) VALUES(?,?,?,?) ON CONFLICT(provider) DO UPDATE SET secret_enc=excluded.secret_enc,enabled=excluded.enabled,updated_at=excluded.updated_at").bind(provider,secret,enabled,Date.now()).run();await audit(env,"model","POST","model_settings/"+provider,200,true);return dashJSON({ok:true,provider,enabled,keyOverrideConfigured:!!secret})}
+x=p.match(/^models\/(deepseek|qwen|groq|bynara|xkiro)$/);if(m==="DELETE"&&x){await env.DB.prepare("DELETE FROM model_settings WHERE provider=?").bind(x[1]).run();await audit(env,"model","DELETE","model_settings/"+x[1],200,true);return dashJSON({ok:true,provider:x[1],note:"تنظیمات رمزنگاری‌شده حذف شد؛ تنظیمات محیطی در صورت وجود دوباره اعمال می‌شوند."})}
 if(m==="GET"&&p==="agents"){const [tasks,memories]=await Promise.all([env.DB.prepare("SELECT id,parent_id,role,task,status,result,model,created_at,updated_at FROM agent_tasks ORDER BY created_at DESC LIMIT 50").all(),env.DB.prepare("SELECT role,content,updated_at FROM agent_memories ORDER BY role").all()]);return dashJSON({tasks:tasks.results,memories:memories.results})}
 if(m==="GET"&&p==="improvements")return dashJSON({items:(await env.DB.prepare("SELECT id,title,summary,risk,test_plan,status,pr_url,pr_number,created_at,updated_at FROM improvement_proposals ORDER BY created_at DESC LIMIT 50").all()).results});
 if(m==="GET"&&p==="audit")return dashJSON({items:(await env.DB.prepare("SELECT ts,service,method,url,status,approved FROM audit ORDER BY id DESC LIMIT 50").all()).results});if(m==="POST"&&p==="backup"){const v=await backupToGitHub(env);if(v===false)return bad("GitHub تنظیم نشده",503);return dashJSON({ok:true})}if(m==="POST"&&p==="restore")return dashJSON({ok:true,result:await restoreFromGitHub(env)});if(m==="POST"&&p==="test"){const t=Date.now(),trace={},v=await callAI(env,[{role:"user",content:"Reply with exactly OK."}],{max_tokens:1024,temperature:0,trace});return dashJSON({ok:!isAIError(v),text:isAIError(v)?String(v).slice(0,250):"پاسخ دریافت شد",provider:trace.provider||"",model:trace.primary||"",fallback:!!trace.didFallback,ms:Date.now()-t})}return bad("مسیر پیدا نشد",404)}catch(e){console.error("dashboard api",e);return bad("خطای داخلی",500)}}

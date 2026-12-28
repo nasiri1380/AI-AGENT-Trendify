@@ -233,7 +233,8 @@ async function agentTurnInner(env, chatId, userText, died, image, file, voice=fa
 
   const usedModel = trace.primary || trace.fallback || "";
   const normalizedModel = String(usedModel).toLowerCase();
-  const modelLabel = trace.provider === "Bynara" ? "posh3"
+  const modelLabel = trace.provider === "xKiro" ? "xKiro / "+usedModel
+    : trace.provider === "Bynara" ? "posh3"
     : trace.provider === "Groq" ? "posh2"
     : normalizedModel.includes("deepseek") ? "deep"
     : normalizedModel.includes("qwen") ? "posh1"

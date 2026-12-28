@@ -5,7 +5,7 @@
 //  - شخصیت قفل‌شده (فقط با دستور /persona عوض می‌شود)
 //  - بکاپ گیت‌هاب، پاکسازی شبانه، گزارش هفتگی
 //
-//  Secrets:  TELEGRAM_TOKEN, GROQ_API_KEY (Groq fallback), BYNARA_API_KEY (Bynara fallback), WEBHOOK_SECRET, VAULT_KEY, GITHUB_TOKEN, TAVILY_API_KEY (اختیاری)
+//  Secrets:  TELEGRAM_TOKEN, GROQ_API_KEY (Groq fallback), BYNARA_API_KEY (Bynara fallback), XKIRO_API_KEY (optional), WEBHOOK_SECRET, VAULT_KEY, GITHUB_TOKEN, TAVILY_API_KEY (اختیاری)
 //  فایل‌ها: txt/کد/csv/json، docx، pptx، xlsx (PDF هنوز نه)
 //  Vars:     AI_PRIMARY_PROVIDER=workers_ai, AI_PRIMARY_MODEL (اختیاری)، GROQ_API_KEY برای Groq fallback، AI_VISION=1، AI_REASONING_EFFORT=low، OWNER_ID, GITHUB_REPO, TIMEZONE, SELF_WORKER_NAME
 //  Bindings: AI (Workers AI), DB (D1)

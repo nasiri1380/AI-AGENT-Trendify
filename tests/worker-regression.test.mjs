@@ -231,7 +231,7 @@ test("dashboard securely stores Groq and Bynara keys and reports the new routing
   const hmacKey=await t.context.dashSign(new TextEncoder().encode("WebAppData"),t.env.TELEGRAM_TOKEN);
   params.set("hash",Array.from(new Uint8Array(await t.context.dashSign(hmacKey,data)),x=>x.toString(16).padStart(2,"0")).join(""));
   const api=async(path,method="GET",body)=>{const url="https://worker.example/api/dashboard/"+path;return t.context.dashboardApi(new Request(url,{method,headers:{"X-Tg-Init":params.toString(),"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),t.env,new URL(url))};
-  let res=await api("models");let modelInfo=await res.json();assert.deepEqual(modelInfo.route,["deepseek","qwen","groq","bynara"]);assert.equal(modelInfo.items[2].keyConfigured,false);
+  let res=await api("models");let modelInfo=await res.json();assert.deepEqual(modelInfo.route,["deepseek","qwen","groq","bynara","xkiro"]);assert.equal(modelInfo.items[2].keyConfigured,false);
   res=await api("models/groq","POST",{key:"synthetic-vault-groq",enabled:true});assert.equal(res.status,200);
   const stored=t.sql.prepare("SELECT secret_enc FROM model_settings WHERE provider='groq'").get().secret_enc;
   assert.ok(stored);assert.notEqual(stored,"synthetic-vault-groq");
@@ -446,7 +446,7 @@ test("manual model selection persists, prioritizes the chosen route and returns 
   t.context.fetch=async(url)=>{const id=url===groqEndpoint?"groq":url===bynaraEndpoint?"bynara":"deepseek";calls.push(id);return answer(id)};
   const first=await (await api("models")).json();assert.equal(first.preferred,"auto");assert.equal(first.active,"deepseek");
   const selected=await (await api("models/preference","POST",{provider:"groq"})).json();
-  assert.equal(selected.preferred,"groq");assert.deepEqual(selected.route,["groq","deepseek","qwen","bynara"]);
+  assert.equal(selected.preferred,"groq");assert.deepEqual(selected.route,["groq","deepseek","qwen","bynara","xkiro"]);
   assert.equal(await t.context.getSetting(t.env,"model_preference"),"groq");
   const trace={};assert.equal(await t.context.callAI(t.env,input,{trace}),"groq");
   assert.deepEqual(calls,["groq"]);assert.equal(trace.used,"groq");assert.equal(trace.didFallback,false);
@@ -1339,4 +1339,47 @@ test("exam answers respect scope, use memory and surface conflicting calendar ev
  t.sql.prepare("INSERT INTO planner_events(id,title,start_at,end_at,created_at,updated_at) VALUES (?,?,?,?,?,?)").run("exam","امتحان الف",t.now()+86400000,t.now()+90000000,t.now(),t.now());
  assert.match(await ask(),/تاریخ‌ها متفاوت/);
  assert.equal(t.context.examQuestion("امتحان دارم چند روز مرخصی ثبت کن"),false);
+});
+test("xKiro public catalog, vault, selection and authenticated completion",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.VAULT_KEY="synthetic-vault-key-with-enough-entropy";
+  const params=new URLSearchParams({auth_date:String(Math.floor(t.now()/1000)),user:JSON.stringify({id:123,first_name:"Test"})});
+  const data=[...params.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>k+"="+v).join("\n");
+  const hmacKey=await t.context.dashSign(new TextEncoder().encode("WebAppData"),t.env.TELEGRAM_TOKEN);
+  params.set("hash",Array.from(new Uint8Array(await t.context.dashSign(hmacKey,data)),x=>x.toString(16).padStart(2,"0")).join(""));
+  const api=async(path,method="GET",body)=>{const url="https://worker.example/api/dashboard/"+path;return t.context.dashboardApi(new Request(url,{method,headers:{"X-Tg-Init":params.toString(),"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),t.env,new URL(url))};
+  const provider="xkiro",model="vendor/demo:free",key="synthetic-xkiro-key";
+  t.context.fetch=async(url,o)=>{
+    assert.equal(url,"https://api.xkiro.com/v1/models");assert.equal(o.headers.Authorization,undefined);
+    return Response.json({data:[{id:model,vision:true,context_length:32000},{id:"invalid"}]});
+  };
+  const list=await (await api("models/catalog/refresh","POST",{provider})).json();
+  assert.deepEqual(list.models.map(m=>m.id),[model]);
+  assert.equal((await api("models/selection","POST",{provider,model})).status,409);
+  assert.equal((await api("models/xkiro","POST",{key})).status,200);
+  assert.notEqual(t.sql.prepare("SELECT secret_enc FROM model_settings WHERE provider='xkiro'").get().secret_enc,key);
+  assert.equal((await api("models/catalog/refresh","POST",{provider})).status,200);
+  const selected=await (await api("models/selection","POST",{provider,model})).json();
+  assert.equal(selected.active,provider);assert.equal(selected.items.find(r=>r.id===provider).vision,true);
+  assert.ok(!JSON.stringify(selected).includes(key));
+  t.context.fetch=async(url,o)=>{
+    assert.equal(url,"https://api.xkiro.com/v1/chat/completions");assert.equal(o.headers.Authorization,"Bearer "+key);
+    assert.equal(o.redirect,"manual");assert.equal(JSON.parse(o.body).model,model);return answer("OK");
+  };
+  assert.equal((await (await api("models/test","POST",{provider})).json()).ok,true);
+  const trace={};assert.equal(await t.context.callAI(t.env,[{role:"user",content:"hello"}],{trace}),"OK");
+  assert.equal(trace.used,provider);assert.equal(trace.usage.total_tokens,5);
+  await api("models/xkiro","POST",{enabled:false});
+  assert.equal((await api("models/test","POST",{provider})).status,409);
+  assert.equal((await api("models/xkiro","DELETE")).status,200);
+  assert.equal((await t.context.loadModelRoutes(t.env)).find(x=>x.id===provider).ready,false);
+});
+test("xKiro blocks redirects and never echoes secrets or private errors",async()=>{
+  const t=makeEnv();await t.context.ensureSchema(t.env);t.env.XKIRO_API_KEY="synthetic-xkiro";
+  const route=(await t.context.loadModelRoutes(t.env)).find(r=>r.id==="xkiro");
+  assert.equal(route.model,"cohere/command-a");
+  for(const status of [302,401,403,429]){
+    t.context.fetch=async()=>new Response("synthetic-xkiro",{status,headers:{Location:"https://example.org"}});
+    const probe=await t.context.probeModelRoute(t.env,route);
+    assert.equal(probe.ok,false);assert.doesNotMatch(probe.text,/synthetic-xkiro/);assert.match(probe.text,new RegExp(String(status)));
+  }
 });

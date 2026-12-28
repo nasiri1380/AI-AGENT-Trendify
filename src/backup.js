@@ -75,7 +75,7 @@ async function backupToGitHub(env, prefix = "") {
     getSetting(env, "persona_active"),
     env.DB.prepare("SELECT role,content,updated_at FROM agent_memories ORDER BY role").all(),
     env.DB.prepare("SELECT name,prompt,schedule,enabled,max_retries FROM automations ORDER BY created_at").all(),
-    env.DB.prepare("SELECT provider,enabled FROM model_settings WHERE provider IN ('deepseek','qwen','groq','bynara') ORDER BY provider").all()
+    env.DB.prepare("SELECT provider,enabled FROM model_settings WHERE provider IN ('deepseek','qwen','groq','bynara','xkiro') ORDER BY provider").all()
   ]);
   let profiles = {};
   try { profiles = JSON.parse(profilesRaw || "{}") || {}; } catch {}
@@ -229,7 +229,7 @@ async function restoreFromGitHub(env) {
       if(Array.isArray(data)){
         for(const item of data){
           const provider=String(item?.provider||"");
-          if(!["deepseek","qwen","groq","bynara"].includes(provider))continue;
+          if(!["deepseek","qwen","groq","bynara","xkiro"].includes(provider))continue;
           const enabled=item.enabled===0?0:1;
           stmts.push(env.DB.prepare("INSERT INTO model_settings(provider,secret_enc,enabled,updated_at) VALUES(?,NULL,?,?) ON CONFLICT(provider) DO UPDATE SET enabled=excluded.enabled,updated_at=excluded.updated_at").bind(provider,enabled,now));
           result.models++;

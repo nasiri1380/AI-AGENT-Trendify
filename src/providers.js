@@ -5,13 +5,14 @@ const GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_MODEL_DEFAULT = "qwen/qwen3.8-27b";
 const BYNARA_API_URL = "https://router.bynara.id/v1/chat/completions";
 const BYNARA_MODEL_DEFAULT = "glm-5.3-flash-free";
-const MODEL_ORDER = ["deepseek","qwen","groq","bynara"];
+const XKIRO_BASE = "https://api.xkiro.com/v1";
+const MODEL_ORDER = ["deepseek","qwen","groq","bynara","xkiro"];
 const MODEL_PREF_KEY = "model_preference";
 function validModelPreference(value){return value==="auto"||MODEL_ORDER.includes(value)}
 function orderedModels(preference){return MODEL_ORDER.includes(preference)?[preference,...MODEL_ORDER.filter(id=>id!==preference)]:[...MODEL_ORDER]}
 async function modelPreference(env){
   const value=await getSetting(env,MODEL_PREF_KEY).catch(()=>"auto");
-  const configured=({workers_ai:"qwen",kaya:"deepseek",deepseek:"deepseek",groq:"groq",bynara:"bynara"})[env.AI_PRIMARY_PROVIDER];
+  const configured=({workers_ai:"qwen",kaya:"deepseek",deepseek:"deepseek",groq:"groq",bynara:"bynara",xkiro:"xkiro"})[env.AI_PRIMARY_PROVIDER];
   return validModelPreference(value)?value:configured||"auto";
 }
 async function loadModelRoutes(env){
@@ -21,7 +22,8 @@ async function loadModelRoutes(env){
     {id:"deepseek",name:"DeepSeek / KayaAI",short:"DeepSeek",provider:"KayaAI",event:"KayaAI / DeepSeek",model:env.KAYA_MODEL||KAYA_MODEL_DEFAULT,envKey:env.KAYA_API_KEY,role:"اصلی",vision:false},
     {id:"qwen",name:"Workers AI / Qwen",short:"Workers AI",provider:"Cloudflare Workers AI",event:"Workers AI / Qwen",model:env.AI_PRIMARY_MODEL||WORKERS_AI_MODEL_DEFAULT,envKey:!!(env.AI&&typeof env.AI.run==="function"),role:"پشتیبان اول",vision:true},
     {id:"groq",name:"Groq / Qwen",short:"Groq",provider:"Groq",event:"Groq",model:GROQ_MODEL_DEFAULT,envKey:env.GROQ_API_KEY,role:"پشتیبان دوم",vision:true},
-    {id:"bynara",name:"Bynara / GLM",short:"Bynara",provider:"Bynara",event:"Bynara",model:BYNARA_MODEL_DEFAULT,envKey:env.BYNARA_API_KEY,role:"پشتیبان سوم",vision:false}
+    {id:"bynara",name:"Bynara / GLM",short:"Bynara",provider:"Bynara",event:"Bynara",model:BYNARA_MODEL_DEFAULT,envKey:env.BYNARA_API_KEY,role:"پشتیبان سوم",vision:false},
+    {id:"xkiro",name:"xKiro",short:"xKiro",provider:"xKiro",event:"xKiro",model:env.XKIRO_MODEL||"cohere/command-a",envKey:env.XKIRO_API_KEY,role:"پشتیبان چهارم",vision:false}
   ];
   return Promise.all(routes.map(async route=>{
     const row=map.get(route.id);
@@ -57,7 +59,7 @@ function normalizeProviderModels(payload,defaultVisionIds=[]){
 async function requestModelCatalog(url,key,extraHeaders={},defaultVisionIds=[]){
   const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort("model catalog timeout"),12000);
   try{
-    const response=await fetch(url,{method:"GET",redirect:"manual",headers:{Authorization:"Bearer "+key,Accept:"application/json","User-Agent":"telegram-ai-agent",...extraHeaders},signal:ctl.signal});
+    const response=await fetch(url,{method:"GET",redirect:"manual",headers:{...(key?{Authorization:"Bearer "+key}:{}),Accept:"application/json","User-Agent":"telegram-ai-agent",...extraHeaders},signal:ctl.signal});
     if(!response.ok)throw new Error("HTTP "+response.status);
     const payload=await response.json();
     const models=normalizeProviderModels(payload,defaultVisionIds);
@@ -71,10 +73,11 @@ async function refreshProviderModelCatalog(env,provider,force=false){
   const cacheKey="model_catalog_"+provider;
   let cached=null;try{cached=JSON.parse(await getSetting(env,cacheKey)||"null")}catch{}
   if(!force&&cached?.fetchedAt&&Date.now()-cached.fetchedAt<MODEL_CATALOG_TTL_MS&&Array.isArray(cached.models))return {provider,ok:true,cached:true,models:cached.models};
-  if(!route.ready)return {provider,ok:false,cached:!!cached?.models?.length,error:"اتصال ارائه‌دهنده آماده نیست",models:cached?.models||[{id:route.model,name:route.model,vision:route.vision}]};
+  if(!route.ready&&provider!=="xkiro")return {provider,ok:false,cached:!!cached?.models?.length,error:"اتصال ارائه‌دهنده آماده نیست",models:cached?.models||[{id:route.model,name:route.model,vision:route.vision}]};
   try{
     let models=[];
     if(provider==="groq")models=await requestModelCatalog("https://api.groq.com/openai/v1/models",route.key,{},["qwen/qwen3.8-27b"]);
+    else if(provider==="xkiro")models=(await requestModelCatalog(XKIRO_BASE+"/models",null)).filter(m=>/^[a-z0-9._-]+\/[a-z0-9._:-]+$/i.test(m.id));
     else if(provider==="bynara")models=await requestModelCatalog("https://router.bynara.id/v1/models",route.key);
     else if(provider==="deepseek"){
       const configured=new URL(env.KAYA_API_URL||KAYA_API_URL_DEFAULT);
@@ -127,6 +130,7 @@ async function rawModelRoute(env,route,messages,opts){
   if(route.id==="deepseek")return callProvider({url:env.KAYA_API_URL||KAYA_API_URL_DEFAULT,key:route.key,model:route.model},messages,opts,1);
   if(route.id==="qwen")return callWorkersAI(env,messages,modelOpts);
   if(route.id==="groq")return callGroq(route.key,messages,modelOpts);
+  if(route.id==="xkiro")return callProvider({url:XKIRO_BASE+"/chat/completions",key:route.key,model:route.model,xkiro:true},messages,opts,1);
   if(route.id==="bynara")return callBynara(route.key,messages,modelOpts);
   return AI_ERR+" invalid provider";
 }
@@ -216,11 +220,12 @@ async function callAIInner(env, messages, opts = {}) {
     deepseek:"provider disabled or key missing",
     qwen:"provider disabled or binding unavailable",
     groq:"غیرفعال است یا کلید GROQ_API_KEY تنظیم نشده",
+    xkiro:"کلید xKiro را در تنظیمات اتصال وارد و فعال کن",
     bynara:"غیرفعال است یا کلید BYNARA_API_KEY تنظیم نشده"
   };
   // A manual choice gets first priority; the remaining providers retain the
   // default order. Text-only providers never receive image requests.
-  const shareBudget=opts.planner_compact||preferred!=="auto"||order.some(r=>r.id==="bynara"&&r.ready);
+  const shareBudget=opts.planner_compact||preferred!=="auto"||order.some(r=>(r.id==="bynara"||r.id==="xkiro")&&r.ready);
   let qwenFailed=false;
   for(let i=0;i<order.length;i++){
     const route=order[i];
@@ -360,10 +365,10 @@ async function callProvider(cfg, messages, opts, attempts) {
           headers: { Authorization: `Bearer ${cfg.key}`, "Content-Type": "application/json" },
           body: JSON.stringify(body),
           signal: ctl.signal,
-          ...(cfg.groq||cfg.bynara ? {redirect:"manual"} : {})
+          ...(cfg.groq||cfg.bynara||cfg.xkiro ? {redirect:"manual"} : {})
         });
-        if((cfg.groq||cfg.bynara) && res.status>=300 && res.status<400){
-          last="HTTP "+res.status+": "+(cfg.bynara?"Bynara":"Groq")+" redirect refused";
+        if((cfg.groq||cfg.bynara||cfg.xkiro) && res.status>=300 && res.status<400){
+          last="HTTP "+res.status+": "+(cfg.xkiro?"xKiro":cfg.bynara?"Bynara":"Groq")+" redirect refused";
           break;
         }
         text = await res.text();
@@ -395,7 +400,7 @@ async function callProvider(cfg, messages, opts, attempts) {
     } catch (e) {
       last = e?.name === "AbortError" || String(e?.message || "").includes("timeout")
         ? "timeout: model provider exceeded request deadline"
-        : cfg.bynara ? "network: Bynara request failed" : "network: " + (e?.message || String(e));
+        : cfg.xkiro ? "network: xKiro request failed" : cfg.bynara ? "network: Bynara request failed" : "network: " + (e?.message || String(e));
     }
     if (attempt < attempts - 1) await new Promise((r) => setTimeout(r, 700));
   }

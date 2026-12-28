@@ -239,7 +239,7 @@ async function handleCommand(env, chatId, text, msgId) {
       const routes=await loadModelRoutes(env);
       if(arg&&arg!=="test"){
         const chosen=String(arg).trim().toLowerCase();
-        if(!validModelPreference(chosen))return send(env,chatId,"انتخاب نامعتبر. /model auto | deepseek | qwen | groq | bynara");
+        if(!validModelPreference(chosen))return send(env,chatId,"انتخاب نامعتبر. /model auto | deepseek | qwen | groq | bynara | xkiro");
         if(chosen!=="auto"&&!routes.find(r=>r.id===chosen)?.ready)return send(env,chatId,"❌ مدل انتخابی هنوز فعال یا تنظیم نشده است.");
         await setSetting(env,MODEL_PREF_KEY,chosen);
       }
@@ -250,7 +250,7 @@ async function handleCommand(env, chatId, text, msgId) {
       if(arg==="test"){
         const results=await Promise.all(routes.map(r=>probeModelRoute(env,r)));
         t+="\n\n🔬 تست مستقل هر مسیر:\n"+results.map((r,i)=>(routes[i].id==="deepseek"?"DeepSeek":routes[i].id==="bynara"?"Bynara":routes[i].id==="groq"?"Groq":r.provider)+": "+(r.ok?"✅ پاسخ داد ("+(r.ms/1000).toFixed(1)+" ثانیه)":"❌ "+r.text)).join("\n");
-      }else t+="\n\n/model test — تست مستقل\n/model auto — حالت خودکار\n/model deepseek | qwen | groq | bynara — انتخاب دستی";
+      }else t+="\n\n/model test — تست مستقل\n/model auto — حالت خودکار\n/model deepseek | qwen | groq | bynara | xkiro — انتخاب دستی";
       return send(env,chatId,t);
     }
 
